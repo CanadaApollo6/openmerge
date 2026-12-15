@@ -1,6 +1,7 @@
 package status
 
 import (
+	"cmp"
 	"fmt"
 	"html"
 	"regexp"
@@ -250,44 +251,64 @@ func checkDequeueNotice(event queue.Dequeued, batch *queue.Batch, sanitizer *dia
 		return nil
 	}
 	text := "Dequeued"
-	if batch != nil {
+	if batch != nil && batch.ID != "" {
 		text += " from batch " + batch.ID
 	}
-	cause := "Required checks failed."
-	if event.Reason == queue.ChecksTimeout {
-		cause = "Required checks timed out."
-	} else if batch != nil {
-		runs := batch.LastObservedRuns
-		if retry := batch.CheckRetry; retry != nil {
-			runs = retry.ObservedRuns
-			if retry.OutcomeUnknown {
-				runs = nil
-				cause = "OpenMerge lost Actions access and could not verify the retry."
-			}
-		}
-		for _, run := range runs {
-			if run.RetryIgnored || run.State == "success" || run.State == "pending" {
-				continue
-			}
-			name := strings.ReplaceAll(sanitizer.Sanitize(run.Name), "`", "'")
-			result := "failed"
-			switch run.State {
-			case "cancelled", "skipped":
-				result = "was " + run.State
-			case "neutral":
-				result = "finished neutral"
-			}
-			cause = fmt.Sprintf("`%s` %s.", name, result)
-			if target := sanitizer.Sanitize(run.URL); jobLink.MatchString(target) {
-				cause += " " + target
-			}
-			break
-		}
-	}
-	return &dequeueNotice{admission: event.AdmissionID, body: text + ". " + cause}
+	return &dequeueNotice{admission: event.AdmissionID, body: text + ". " + dequeueCause(event.Reason, batch, sanitizer)}
 }
 
-var jobLink = regexp.MustCompile(`^https://[a-zA-Z0-9.:-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?/job/[0-9]+$`)
+func dequeueCause(reason queue.DequeueReason, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) string {
+	timeout := reason == queue.ChecksTimeout
+	missing := "Required checks failed."
+	if timeout {
+		missing = "Required checks timed out."
+	}
+	if batch == nil {
+		return missing
+	}
+	runs := batch.LastObservedRuns
+	if retry := batch.CheckRetry; retry != nil {
+		if retry.OutcomeUnknown {
+			if timeout {
+				return missing
+			}
+			return "OpenMerge lost Actions access and could not verify the retry."
+		}
+		runs = retry.ObservedRuns
+	}
+	var first, workflow string
+	for _, run := range runs {
+		if run.RetryIgnored || run.State == "success" || (run.State == "pending") != timeout {
+			continue
+		}
+		name := strings.ReplaceAll(sanitizer.Sanitize(run.Name), "`", "'")
+		result := "failed"
+		switch run.State {
+		case "pending":
+			result = "timed out"
+		case "cancelled", "skipped":
+			result = "was " + run.State
+		case "neutral":
+			result = "finished neutral"
+		}
+		cause := fmt.Sprintf("`%s` %s.", name, result)
+		if target := sanitizer.Sanitize(run.URL); jobLink.MatchString(target) {
+			return cause + " " + target
+		}
+		if target := sanitizer.Sanitize(run.WorkflowRunURL); workflow == "" && workflowLink.MatchString(target) {
+			workflow = cause + " " + target
+		}
+		if first == "" {
+			first = cause
+		}
+	}
+	return cmp.Or(workflow, first, missing)
+}
+
+const actionsRun = `^https://[a-zA-Z0-9.:-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?`
+
+var jobLink = regexp.MustCompile(actionsRun + `/job/[0-9]+$`)
+var workflowLink = regexp.MustCompile(actionsRun + `$`)
 
 // DequeueComment matches the committed outcome to the reporting action that retries it.
 func (q *Queue) DequeueComment(report queue.ReportStatus) string {

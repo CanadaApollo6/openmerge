@@ -40,3 +40,20 @@ func TestCheckDequeueNoticeUsesFinalEvidence(t *testing.T) {
 		t.Fatal("manual dequeue reported as a CI failure")
 	}
 }
+
+func TestDequeueCommentPrefersLinkedFailure(t *testing.T) {
+	const workflow = "https://github.test/owner/repo/actions/runs/100"
+	const job = workflow + "/job/101"
+	event := queue.Dequeued{Reason: queue.ChecksFailed}
+	b := &queue.Batch{LastObservedRuns: []queue.CheckRun{
+		{Name: "no link", State: "failure"},
+		{Name: "workflow", State: "failure", WorkflowRunURL: workflow},
+		{Name: "job", State: "failure", URL: job},
+	}}
+	for _, want := range []string{"`job` failed. " + job, "`workflow` failed. " + workflow, "`no link` failed."} {
+		if got := checkDequeueNotice(event, b, nil).body; !strings.HasSuffix(got, want) {
+			t.Errorf("want %q, got %q", want, got)
+		}
+		b.LastObservedRuns = b.LastObservedRuns[:len(b.LastObservedRuns)-1]
+	}
+}

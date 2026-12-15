@@ -41,6 +41,28 @@ func (s *Server) trustGate(ctx context.Context, w *worker, prs []queue.BatchPR) 
 	return nil
 }
 
+func (s *Server) commentOnDequeue(ctx context.Context, w *worker, report queue.ReportStatus, body string) error {
+	if body == "" {
+		return nil
+	}
+	key := report.Key()
+	err := w.Driver.Comment(ctx, w.repo(), report.PR, key+"/"+report.HeadSHA, body)
+	if err == nil {
+		return nil
+	}
+	var quota interface{ RetryAfter() time.Time }
+	if errors.As(err, &quota) {
+		w.reportingNext = quota.RetryAfter()
+	} else {
+		if w.commentRetryAt == nil {
+			w.commentRetryAt = make(map[string]time.Time)
+		}
+		w.commentRetryAt[key] = time.Now().Add(time.Minute)
+	}
+	s.options.Logger.Warn("dequeue comment deferred", "repository", w.Key.Repository, "pr", report.PR)
+	return store.ErrActionDeferred
+}
+
 func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedAction) (result error) {
 	if w.provenance != nil {
 		if err := s.store.RecoverProvenance(ctx, w.id); err != nil {
@@ -292,6 +314,15 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 		if err != nil {
 			return err
 		}
+		if report.Status == "dequeued" && w.ledgerCache != nil {
+			q := &w.ledgerCache.projection
+			if err := s.commentOnDequeue(actionCtx, w, report, q.DequeueComment(report)); err != nil {
+				return err
+			}
+			if entry := q.LedgerEntry(report.PR); entry != nil && (entry.Position > 0 || entry.Status == "merged") {
+				return emit(queue.ActionCompleted{Key: report.Key()})
+			}
+		}
 		if w.dependencies != nil && w.ledgerCache != nil {
 			q := &w.ledgerCache.projection
 			view := checkstatus.DependencyCheckStatus(q, q.LedgerEntry(report.PR), forge.Status{State: forge.StatusState(report.Status), Reason: report.Reason, Summary: report.Detail})
@@ -311,13 +342,6 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 		// Capture the exact successful action output so later authority changes
 		// can refresh its paragraph without reconstructing a terminal result.
 		if report, ok := executionAction.(queue.ReportStatus); ok {
-			if w.ledgerCache != nil {
-				if body := w.ledgerCache.projection.DequeueComment(report); body != "" {
-					if err := w.Driver.Comment(actionCtx, w.repo(), report.PR, report.Key()+"/"+report.HeadSHA, body); err != nil {
-						return err
-					}
-				}
-			}
 			data, err := json.Marshal(struct {
 				Head   string
 				Status forge.Status

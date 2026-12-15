@@ -419,7 +419,9 @@ verify that evidence, it waits for the suite to finish. A failed job with
 `retry_failed: 1` waits for workflow completion before a retry.
 
 After a final CI failure or timeout, OpenMerge explains the dequeue on the PR
-and links the failing job when available. Requeueing the same head starts a
+and links the job or workflow when available. If the comment fails, the
+worker defers it for one minute or until the rate limit resets. Other PRs
+can proceed. Requeueing the same head starts a
 fresh active check. A squash or rebase can still appear as **Closed** on
 GitHub. Look for the OpenMerge comment with the base, commit link and batch ID
 before treating the PR as abandoned.

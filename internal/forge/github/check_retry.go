@@ -281,7 +281,7 @@ func (j pendingQueueJob) matches(check forge.CheckRun, workflow *gh.WorkflowRun,
 
 func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string, checks []forge.CheckRun, running map[int]pendingQueueJob, retry bool) error {
 	workflows := make(map[uint64]*gh.WorkflowRun)
-	jobs := make(map[uint64]map[uint64]*gh.WorkflowJob)
+	jobs := make(map[uint64]workflowJobs)
 	for i, check := range checks {
 		id := check.WorkflowRunID
 		if id == 0 {
@@ -324,10 +324,13 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 	}
 	for i, check := range checks {
 		id := check.WorkflowRunID
-		job := jobs[id][check.ID]
+		job := jobs[id].byCheck[check.ID]
 		candidate, active := running[i]
 		workflow := workflows[id]
 		if active {
+			if jobs[id].latestAttempt > int64(workflow.GetRunAttempt()) {
+				continue
+			}
 			if job != nil && !d.matchesQueueJob(job, workflow, owner+"/"+name, check.ID, candidate.state) {
 				continue
 			}
@@ -364,14 +367,20 @@ func actionsReadUnavailable(err error) bool {
 	return errors.As(err, &response) && response.Response != nil && (response.Response.StatusCode == 403 || response.Response.StatusCode == 404)
 }
 
-func (d *Driver) workflowJobsByCheck(ctx context.Context, owner, name string, id uint64) (map[uint64]*gh.WorkflowJob, error) {
-	byCheck := make(map[uint64]*gh.WorkflowJob)
+type workflowJobs struct {
+	byCheck       map[uint64]*gh.WorkflowJob
+	latestAttempt int64
+}
+
+func (d *Driver) workflowJobsByCheck(ctx context.Context, owner, name string, id uint64) (workflowJobs, error) {
+	result := workflowJobs{byCheck: make(map[uint64]*gh.WorkflowJob)}
 	for page := 1; page != 0; {
 		jobs, res, err := d.client.Actions.ListWorkflowJobs(ctx, owner, name, int64(id), &gh.ListWorkflowJobsOptions{Filter: "all", ListOptions: gh.ListOptions{Page: page, PerPage: 100}})
 		if err != nil {
-			return nil, err
+			return workflowJobs{}, err
 		}
 		for _, job := range jobs.Jobs {
+			result.latestAttempt = max(result.latestAttempt, job.GetRunAttempt())
 			u, err := url.Parse(job.GetCheckRunURL())
 			if err != nil {
 				continue
@@ -382,12 +391,12 @@ func (d *Driver) workflowJobsByCheck(ctx context.Context, owner, name string, id
 			}
 			checkID, err := strconv.ParseUint(parts[len(parts)-1], 10, 64)
 			if err == nil && job.GetRunAttempt() > 0 {
-				byCheck[checkID] = job
+				result.byCheck[checkID] = job
 			}
 		}
 		page = res.NextPage
 	}
-	return byCheck, nil
+	return result, nil
 }
 
 func actionsCheckURL(run *gh.CheckRun, base *url.URL, owner, name string, workflowID uint64) string {

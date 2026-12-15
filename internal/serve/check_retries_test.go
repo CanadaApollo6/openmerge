@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CanadaApollo6/openmerge/internal/forge"
 	"github.com/CanadaApollo6/openmerge/internal/queue"
@@ -134,8 +135,9 @@ func TestDequeueCommentRetriesAfterLostResponse(t *testing.T) {
 		f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 99, Name: "ci", State: forge.Failure}})
 	})
 	f.AddComment(repo, 1, "writer", "@openmerge queue")
-	if err := s.cycle(t.Context(), w); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("missing lost acknowledgement: %v", err)
+	must(t, s.cycle(t.Context(), w))
+	if d.calls != 1 {
+		t.Fatalf("want one delivery before restart, got %d", d.calls)
 	}
 	s, err := New(t.Context(), s.store, []Target{w.Target}, s.options)
 	must(t, err)
@@ -200,5 +202,100 @@ func TestDequeueCommentWaitsForRetryResult(t *testing.T) {
 				t.Fatalf("recovered flake: notices %v, landed %s, expected %s", notices, final.BaseSHA, sha)
 			}
 		})
+	}
+}
+
+type refusedDequeueComment struct {
+	forge.Driver
+	calls int
+}
+
+func (d *refusedDequeueComment) Comment(ctx context.Context, r forge.RepoRef, pr int, key, body string) error {
+	if strings.HasPrefix(body, "Dequeued") {
+		d.calls++
+		return errors.New("comments disabled")
+	}
+	return d.Driver.Comment(ctx, r, pr, key, body)
+}
+
+func TestDequeueCommentRefusalDoesNotStallQueue(t *testing.T) {
+	s, w, f, _ := fixture(t, repositoryConfig)
+	d := &refusedDequeueComment{Driver: w.Driver}
+	w.Driver = d
+	base, err := f.ReadRef(t.Context(), repo, "main")
+	must(t, err)
+	_, err = f.OpenPR(repo, 2, base, true)
+	must(t, err)
+	f.OnTestRef(func(sha string, prs []int) {
+		state := forge.Success
+		if prs[0] == 1 {
+			state = forge.Failure
+		}
+		f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 99, Name: "ci", State: state}})
+	})
+	f.AddComment(repo, 1, "writer", "@openmerge queue")
+	f.AddComment(repo, 2, "writer", "@openmerge queue")
+	must(t, s.cycle(t.Context(), w))
+	must(t, s.cycle(t.Context(), w))
+	tip, err := f.ReadRef(t.Context(), repo, "main")
+	must(t, err)
+	if d.calls != 1 || tip == base {
+		t.Fatalf("comment attempts=%d, next PR landed=%v", d.calls, tip != base)
+	}
+}
+
+func TestDequeueCommentLinksTimedOutJob(t *testing.T) {
+	testSynctest(t, func(t *testing.T) {
+		s, w, f, _ := fixture(t, repositoryConfig)
+		const job = "https://github.test/owner/repo/actions/runs/100/job/101"
+		f.OnTestRef(func(sha string, _ []int) {
+			f.SetCheckRuns(repo, sha, []forge.CheckRun{
+				{ID: 100, Name: "advisory", State: forge.Pending, URL: "https://github.test/owner/repo/actions/runs/100/job/100"},
+				{ID: 101, Name: "ci", State: forge.Pending, URL: job},
+			})
+		})
+		f.AddComment(repo, 1, "writer", "@openmerge queue")
+		must(t, s.cycle(t.Context(), w))
+		w.cfg.CheckTimeout = time.Nanosecond
+		time.Sleep(2 * time.Millisecond)
+		must(t, s.cycle(t.Context(), w))
+		for _, c := range f.CommentRecords(repo, 1) {
+			if strings.HasPrefix(c.Body, "Dequeued") && strings.Contains(c.Body, "`ci` timed out. "+job) {
+				return
+			}
+		}
+		t.Fatalf("no timeout link in %v", f.Comments(repo, 1))
+	})
+}
+
+func TestDeferredDequeueDoesNotCancelNewAdmission(t *testing.T) {
+	s, w, f, _ := fixture(t, repositoryConfig)
+	d := &lostDequeueResponse{Driver: w.Driver}
+	w.Driver = d
+	f.OnTestRef(func(sha string, _ []int) {
+		f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 99, Name: "ci", State: forge.Failure}})
+	})
+	f.AddComment(repo, 1, "writer", "@openmerge queue")
+	w.notificationPending.Store(true)
+	must(t, s.cycle(t.Context(), w))
+	if d.calls != 1 {
+		t.Fatal("dequeue comment was not attempted")
+	}
+	f.OnTestRef(func(sha string, _ []int) {
+		f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 100, Name: "ci", State: forge.Success}})
+	})
+	f.AddComment(repo, 1, "writer", "@openmerge queue")
+	w.notificationPending.Store(true)
+	must(t, s.cycle(t.Context(), w))
+	pr, err := f.PullRequest(t.Context(), repo, 1)
+	must(t, err)
+	if got := f.Statuses(repo, 1)[pr.HeadSHA].State; got != forge.Merged {
+		t.Fatalf("requeued PR state %s", got)
+	}
+	restarted, err := New(t.Context(), s.store, []Target{w.Target}, s.options)
+	must(t, err)
+	must(t, restarted.cycle(t.Context(), restarted.queues[0]))
+	if got := f.Statuses(repo, 1)[pr.HeadSHA].State; got != forge.Merged || d.calls != 2 {
+		t.Fatalf("after retry, got state %s, calls %d", got, d.calls)
 	}
 }

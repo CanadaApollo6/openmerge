@@ -147,9 +147,17 @@ func TestQueueChecksRevalidateAttemptAtLanding(t *testing.T) {
 				t.Fatalf("retained pass authorized landing: %v", err)
 			}
 			a.addJob(703, "Frontend", "completed", "success")
+			jobStatus := "in_progress"
 			old := a.api.override
 			a.api.override = func(w http.ResponseWriter, r *http.Request) bool {
 				if strings.HasSuffix(r.URL.Path, "/700/jobs") {
+					if r.URL.Query().Get("page") == "2" {
+						a.api.json(w, &gh.Jobs{Jobs: []*gh.WorkflowJob{
+							{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/704"), RunAttempt: new(int64(3)), Status: &jobStatus},
+						}})
+						return true
+					}
+					w.Header().Set("Link", fmt.Sprintf("<%s?page=2>; rel=\"next\"", r.URL.Path))
 					a.api.json(w, &gh.Jobs{Jobs: []*gh.WorkflowJob{
 						{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/701"), RunAttempt: new(int64(1))},
 						{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/703"), RunAttempt: new(int64(2))},
@@ -158,6 +166,17 @@ func TestQueueChecksRevalidateAttemptAtLanding(t *testing.T) {
 				}
 				return old(w, r)
 			}
+			passed = false
+			must(t, x.Execute(t.Context(), queue.RefreshChecks{BatchID: "retry", TestedSHA: a.sha}, emit))
+			if passed {
+				t.Error("refresh accepted attempt 2 while jobs show attempt 3")
+			}
+			if err := x.Execute(t.Context(), land, emit); !errors.Is(err, executor.ErrChecksNotSuccessful) {
+				t.Fatalf("landing accepted attempt 2 while jobs show attempt 3: %v", err)
+			}
+			jobStatus = "completed"
+			a.workflows[700].RunAttempt = new(3)
+			a.addJob(704, "Frontend", "completed", "success")
 			must(t, x.Execute(t.Context(), land, emit))
 			tip, err := git.ReadRef(t.Context(), testRepo, "main")
 			must(t, err)

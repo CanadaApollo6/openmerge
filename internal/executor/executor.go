@@ -240,7 +240,7 @@ func (x *Executor) Execute(ctx context.Context, action queue.Action, emit func(q
 			terminal, success, ambiguity = x.checkResult(checks, a.BatchID)
 		}
 		if x.retryObservationAllowed(ambiguity) {
-			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, terminal && !success, emit); err != nil {
+			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, success, emit); err != nil {
 				return err
 			}
 		}
@@ -325,7 +325,7 @@ func (x *Executor) Execute(ctx context.Context, action queue.Action, emit func(q
 			terminal, success, ambiguity = x.checkResult(checks, a.BatchID)
 		}
 		if x.retryObservationAllowed(ambiguity) {
-			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, terminal && !success, emit); err != nil {
+			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, success, emit); err != nil {
 				return err
 			}
 		}
