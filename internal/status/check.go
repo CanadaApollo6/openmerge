@@ -241,20 +241,15 @@ func WaitingCheckText(q *Queue, e Entry, sanitizer *diagnostic.Sanitizer) string
 	return checkText(clean, 1200)
 }
 
-type dequeueNotice struct {
-	admission uint64
-	body      string
-}
-
-func checkDequeueNotice(event queue.Dequeued, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) *dequeueNotice {
+func checkDequeueNotice(event queue.Dequeued, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) string {
 	if event.Reason != queue.ChecksFailed && event.Reason != queue.ChecksTimeout {
-		return nil
+		return ""
 	}
 	text := "Dequeued"
 	if batch != nil && batch.ID != "" {
 		text += " from batch " + batch.ID
 	}
-	return &dequeueNotice{admission: event.AdmissionID, body: text + ". " + dequeueCause(event.Reason, batch, sanitizer)}
+	return text + ". " + dequeueCause(event.Reason, batch, sanitizer)
 }
 
 func dequeueCause(reason queue.DequeueReason, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) string {
@@ -276,9 +271,15 @@ func dequeueCause(reason queue.DequeueReason, batch *queue.Batch, sanitizer *dia
 		}
 		runs = retry.ObservedRuns
 	}
+	hasFailure := !timeout && slices.ContainsFunc(runs, func(run queue.CheckRun) bool {
+		return !run.RetryIgnored && run.State == "failure"
+	})
 	var first, workflow string
 	for _, run := range runs {
 		if run.RetryIgnored || run.State == "success" || (run.State == "pending") != timeout {
+			continue
+		}
+		if hasFailure && run.State != "failure" {
 			continue
 		}
 		name := strings.ReplaceAll(sanitizer.Sanitize(run.Name), "`", "'")
@@ -310,11 +311,12 @@ const actionsRun = `^https://[a-zA-Z0-9.:-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/act
 var jobLink = regexp.MustCompile(actionsRun + `/job/[0-9]+$`)
 var workflowLink = regexp.MustCompile(actionsRun + `$`)
 
-// DequeueComment matches the committed outcome to the reporting action that retries it.
-func (q *Queue) DequeueComment(report queue.ReportStatus) string {
+// DequeueReport keeps a pending comment even when a newer admission owns the check.
+func (q *Queue) DequeueReport(report queue.ReportStatus) (body string, superseded bool) {
 	e := q.known[report.PR]
-	if report.Status != "dequeued" || e.dequeue == nil || e.dequeue.admission != report.AdmissionID() || q.dependencyRedacted {
-		return ""
+	key := report.Key()
+	if !q.dependencyRedacted {
+		body = q.dequeueComments[key]
 	}
-	return e.dequeue.body
+	return body, entryIn(q.state, report.PR) || e.Status == "merged" || e.dequeueKey != "" && e.dequeueKey != key
 }

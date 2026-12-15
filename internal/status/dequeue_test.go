@@ -18,25 +18,25 @@ func TestCheckDequeueNoticeUsesFinalEvidence(t *testing.T) {
 	}
 	batch := &queue.Batch{ID: "b9", LastObservedRuns: []queue.CheckRun{previous}, CheckRetry: retry}
 	notice := checkDequeueNotice(failure, batch, nil)
-	if notice.body != "Dequeued from batch b9. `Dependency audit` failed. "+current.URL {
-		t.Fatalf("wrong job: %s", notice.body)
+	if notice != "Dequeued from batch b9. `Dependency audit` failed. "+current.URL {
+		t.Fatalf("wrong job: %s", notice)
 	}
 	retry.ObservedRuns[1].Name = "ci\n`sensitive @owner"
 	retry.ObservedRuns[1].URL = current.URL + "?token=sensitive"
 	notice = checkDequeueNotice(failure, batch, diagnostic.NewSanitizer("sensitive"))
-	if strings.ContainsAny(notice.body, "\n\r") || strings.Contains(notice.body, "sensitive") || strings.Contains(notice.body, "https:") || strings.Count(notice.body, "`") != 2 {
-		t.Fatalf("invalid public notice: %s", notice.body)
+	if strings.ContainsAny(notice, "\n\r") || strings.Contains(notice, "sensitive") || strings.Contains(notice, "https:") || strings.Count(notice, "`") != 2 {
+		t.Fatalf("invalid public notice: %s", notice)
 	}
 	retry.OutcomeUnknown = true
-	if !strings.Contains(checkDequeueNotice(failure, batch, nil).body, "could not verify") {
+	if !strings.Contains(checkDequeueNotice(failure, batch, nil), "could not verify") {
 		t.Fatal("unverified retry blamed a job")
 	}
 	failure.Reason = queue.ChecksTimeout
-	if !strings.Contains(checkDequeueNotice(failure, batch, nil).body, "timed out") {
+	if !strings.Contains(checkDequeueNotice(failure, batch, nil), "timed out") {
 		t.Fatal("timeout misidentified")
 	}
 	failure.Reason = queue.Requested
-	if checkDequeueNotice(failure, batch, nil) != nil {
+	if checkDequeueNotice(failure, batch, nil) != "" {
 		t.Fatal("manual dequeue reported as a CI failure")
 	}
 }
@@ -46,12 +46,13 @@ func TestDequeueCommentPrefersLinkedFailure(t *testing.T) {
 	const job = workflow + "/job/101"
 	event := queue.Dequeued{Reason: queue.ChecksFailed}
 	b := &queue.Batch{LastObservedRuns: []queue.CheckRun{
+		{Name: "cancelled sibling", State: "cancelled", URL: job},
 		{Name: "no link", State: "failure"},
 		{Name: "workflow", State: "failure", WorkflowRunURL: workflow},
 		{Name: "job", State: "failure", URL: job},
 	}}
-	for _, want := range []string{"`job` failed. " + job, "`workflow` failed. " + workflow, "`no link` failed."} {
-		if got := checkDequeueNotice(event, b, nil).body; !strings.HasSuffix(got, want) {
+	for _, want := range []string{"`job` failed. " + job, "`workflow` failed. " + workflow, "`no link` failed.", "`cancelled sibling` was cancelled. " + job} {
+		if got := checkDequeueNotice(event, b, nil); !strings.HasSuffix(got, want) {
 			t.Errorf("want %q, got %q", want, got)
 		}
 		b.LastObservedRuns = b.LastObservedRuns[:len(b.LastObservedRuns)-1]

@@ -501,8 +501,15 @@ func (a Dequeue) Key() string {
 	return fmt.Sprintf("pr/%d/admission/%d/dequeue/%s/%s", a.PR, a.AdmissionID, a.scope, a.Reason)
 }
 
-// AdmissionID identifies the request that produced this status, including requeues on the same head.
-func (a ReportStatus) AdmissionID() uint64 { return a.admission }
+// DequeueReportKey returns the pending report for this exact admission.
+func (s State) DequeueReportKey(event Dequeued) string {
+	for _, action := range s.effects {
+		if r, ok := action.(ReportStatus); ok && r.Status == "dequeued" && r.PR == event.PR && r.admission == event.AdmissionID {
+			return r.Key()
+		}
+	}
+	return ""
+}
 
 // Key distinguishes separate outcomes while keeping retries of one report stable.
 func (a ReportStatus) Key() string {

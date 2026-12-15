@@ -299,3 +299,31 @@ func TestDeferredDequeueDoesNotCancelNewAdmission(t *testing.T) {
 		t.Fatalf("after retry, got state %s, calls %d", got, d.calls)
 	}
 }
+
+func TestDeferredDequeueRetainsBothAdmissions(t *testing.T) {
+	s, w, f, _ := fixture(t, repositoryConfig)
+	driver := w.Driver
+	refused := &refusedDequeueComment{Driver: driver}
+	w.Driver = refused
+	f.OnTestRef(func(sha string, _ []int) {
+		f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 99, Name: "ci", State: forge.Failure}})
+	})
+	for range 2 {
+		f.AddComment(repo, 1, "writer", "@openmerge queue")
+		w.notificationPending.Store(true)
+		must(t, s.cycle(t.Context(), w))
+		w.Driver = driver
+	}
+	restarted, err := New(t.Context(), s.store, []Target{w.Target}, s.options)
+	must(t, err)
+	must(t, restarted.cycle(t.Context(), restarted.queues[0]))
+	var notices []string
+	for _, c := range f.CommentRecords(repo, 1) {
+		if strings.HasPrefix(c.Body, "Dequeued") {
+			notices = append(notices, c.Body)
+		}
+	}
+	if len(notices) != 2 || !strings.Contains(notices[0], "batch b2.") || !strings.Contains(notices[1], "batch b1.") {
+		t.Fatalf("want one notice per admission, got %v", notices)
+	}
+}

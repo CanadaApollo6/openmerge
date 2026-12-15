@@ -61,7 +61,8 @@ never appear in driver errors or logs.
   rerun has a deadline, using one hour when `check_timeout: 0`.
   Retry-enabled observations join Actions job run_attempt to each check-run ID,
   preserving old jobs' original attempts. With retries off, Actions reads
-  are limited to early completion on in-progress queue suites.
+  are limited to early completion on in-progress queue suites. Without
+  `actions: read`, the driver waits for suite completion.
   Missing `actions: write` is a WARN and leaves ordinary check processing
   available. Existing installations must approve the new permission in App
   installation settings before Actions retries can run. After the App owner

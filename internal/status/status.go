@@ -52,6 +52,7 @@ type Queue struct {
 	LastWindowFailure  *queue.WindowFailure       `json:"last_window_failure,omitempty"`
 	Window             int                        `json:"window,omitempty"`
 	BatchSize          int                        `json:"batch_size,omitempty"`
+	dequeueComments    map[string]string
 	maxDepth           int
 	dependencyRedacted bool
 	dependencies       map[int]store.DependencyStatus
@@ -120,7 +121,7 @@ type BatchPR struct {
 // Entry uses position zero for PRs outside the queue; admission is the latest
 // successful admission, retained on a terminal PR detail response.
 type Entry struct {
-	dequeue           *dequeueNotice
+	dequeueKey        string
 	dependencyWaiting bool
 	Dependency        *WaitingReason `json:"dependency,omitempty"`
 	WaitingReason     WaitingReason  `json:"waiting_reason"`
@@ -172,6 +173,7 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 	eligibilityPins := map[queue.ChangeID]briefEligibilityPin{}
 	configPin := queue.ConfigApplied{Commit: j.Seed.ConfigCommit, Digest: j.Seed.ConfigDigest}
 	known := make(map[int]Entry)
+	dequeueComments := make(map[string]string)
 	heads := make(map[int]string)
 	var tested map[string]bool
 	var inheritedPause map[int64]bool
@@ -226,6 +228,9 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 			}
 		}
 		watermark = record.ID
+		if done, ok := record.Event.(queue.ActionCompleted); ok {
+			delete(dequeueComments, done.Key)
+		}
 		n := directPR(record.Event)
 		if n > 0 {
 			e := known[n]
@@ -256,7 +261,10 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 			case queue.Dequeued:
 				if entryIn(before, n) && !entryIn(s, n) {
 					e.Status, e.Reason, e.LastDequeueReason = "dequeued", string(v.Reason), string(v.Reason)
-					e.dequeue = checkDequeueNotice(v, before.BatchForPR(n), sanitizer)
+					e.dequeueKey = s.DequeueReportKey(v)
+					if body := checkDequeueNotice(v, before.BatchForPR(n), sanitizer); e.dequeueKey != "" && body != "" {
+						dequeueComments[e.dequeueKey] = body
+					}
 					if (before.CheckRetryDetail() != "" || v.Reason == queue.ChecksTimeout && before.CheckProvenanceDetail() != "") && inBatch(before, n) {
 						e.Detail = sanitizer.Sanitize(before.DequeueDetail(n, v.Reason))
 					}
@@ -357,6 +365,7 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 	q.runLedger = ledger
 	q.sanitizer = sanitizer
 	q.known = known
+	q.dequeueComments = dequeueComments
 	q.policyPins = policyPins
 	q.eligibilityPins = eligibilityPins
 	for i, b := range s.Batches() {

@@ -345,7 +345,7 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 }
 
 func (j pendingQueueJob) stateForAttempt(job *gh.WorkflowJob, attempt int) forge.CheckState {
-	if job == nil && attempt == 1 || job.GetRunAttempt() == int64(attempt) {
+	if (job == nil && attempt == 1) || job.GetRunAttempt() == int64(attempt) {
 		return j.state
 	}
 	return forge.Pending

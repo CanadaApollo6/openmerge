@@ -315,11 +315,11 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 			return err
 		}
 		if report.Status == "dequeued" && w.ledgerCache != nil {
-			q := &w.ledgerCache.projection
-			if err := s.commentOnDequeue(actionCtx, w, report, q.DequeueComment(report)); err != nil {
+			body, superseded := w.ledgerCache.projection.DequeueReport(report)
+			if err := s.commentOnDequeue(actionCtx, w, report, body); err != nil {
 				return err
 			}
-			if entry := q.LedgerEntry(report.PR); entry != nil && (entry.Position > 0 || entry.Status == "merged") {
+			if superseded {
 				return emit(queue.ActionCompleted{Key: report.Key()})
 			}
 		}

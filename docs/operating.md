@@ -412,7 +412,9 @@ For a new batch ref with an all-zero `before`, [filter steps using the base
 branch](guides/queue-only-ci.md#filter-steps-on-a-new-queue-branch).
 
 A successful GitHub Actions job can satisfy `merge_when` while advisory jobs
-in the same workflow are running. OpenMerge verifies the queue push, suite,
+in the same workflow are running. This requires the GitHub App's
+`actions: read` permission. Without it, OpenMerge waits for the suite to
+finish. OpenMerge verifies the queue push, suite,
 SHA and current workflow attempt on refresh and again before landing.
 For reruns, the job must belong to the current attempt. If OpenMerge cannot
 verify that evidence, it waits for the suite to finish. A failed job with
@@ -425,6 +427,10 @@ can proceed. Requeueing the same head starts a
 fresh active check. A squash or rebase can still appear as **Closed** on
 GitHub. Look for the OpenMerge comment with the base, commit link and batch ID
 before treating the PR as abandoned.
+
+Before rolling back to a version that predates batch IDs in landing
+receipts, drain pending `MarkLanded` actions. Older readers reject the
+new `batch_id` field.
 
 Each build publishes a unique tested SHA: a composed commit for merge, squash,
 or rebase, or an empty marker above the pinned head for fast-forward. The SHA
