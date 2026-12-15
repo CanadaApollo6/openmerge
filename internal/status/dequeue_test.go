@@ -58,3 +58,14 @@ func TestDequeueCommentPrefersLinkedFailure(t *testing.T) {
 		b.LastObservedRuns = b.LastObservedRuns[:len(b.LastObservedRuns)-1]
 	}
 }
+
+func TestDequeueCommentSupportsRunAndJobLinks(t *testing.T) {
+	const runURL = "https://github.test/owner/repo/actions/runs/100"
+	for _, path := range []string{"", "/job/103", "/jobs/103", "/attempts/2/jobs/103"} {
+		run := queue.CheckRun{Name: "build", State: "failure", URL: runURL + path}
+		msg := checkDequeueNotice(queue.Dequeued{Reason: queue.ChecksFailed}, &queue.Batch{LastObservedRuns: []queue.CheckRun{run}}, nil)
+		if !strings.HasSuffix(msg, run.URL) {
+			t.Errorf("missing link %q in %s", run.URL, msg)
+		}
+	}
+}

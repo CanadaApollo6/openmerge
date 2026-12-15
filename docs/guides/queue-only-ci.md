@@ -362,9 +362,10 @@ import subprocess
 
 
 def needs_rust(event):
-    if not event["ref"].startswith("refs/heads/openmerge/queue/main/"):
+    head = event.get("after")
+    ref = event.get("ref") or ""
+    if not head or not ref.startswith("refs/heads/openmerge/queue/main/"):
         return True
-    head = event["after"]
     try:
         base = subprocess.check_output(
             ["git", "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
@@ -385,7 +386,7 @@ def needs_rust(event):
 The comparison includes unlanded predecessors in a speculative chain. A
 diff against `HEAD^` can miss earlier PRs in the batch or see only the empty
 fast-forward marker. Missing history or a base that has moved past the
-tested commit runs the full job. Keep a required step that reports success
+tested commit runs the full job. Keep the required job reporting success
 when no relevant input changed. Schedule periodic full runs for checks
 that can change without a source edit, such as dependency audits.
 

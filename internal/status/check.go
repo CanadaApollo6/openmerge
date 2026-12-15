@@ -293,10 +293,14 @@ func dequeueCause(reason queue.DequeueReason, batch *queue.Batch, sanitizer *dia
 			result = "finished neutral"
 		}
 		cause := fmt.Sprintf("`%s` %s.", name, result)
-		if target := sanitizer.Sanitize(run.URL); jobLink.MatchString(target) {
+		target := sanitizer.Sanitize(run.URL)
+		if jobLink.MatchString(target) {
 			return cause + " " + target
 		}
-		if target := sanitizer.Sanitize(run.WorkflowRunURL); workflow == "" && workflowLink.MatchString(target) {
+		if !workflowLink.MatchString(target) {
+			target = sanitizer.Sanitize(run.WorkflowRunURL)
+		}
+		if workflow == "" && workflowLink.MatchString(target) {
 			workflow = cause + " " + target
 		}
 		if first == "" {
@@ -308,7 +312,7 @@ func dequeueCause(reason queue.DequeueReason, batch *queue.Batch, sanitizer *dia
 
 const actionsRun = `^https://[a-zA-Z0-9.:-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?`
 
-var jobLink = regexp.MustCompile(actionsRun + `/job/[0-9]+$`)
+var jobLink = regexp.MustCompile(actionsRun + `/jobs?/[0-9]+$`)
 var workflowLink = regexp.MustCompile(actionsRun + `$`)
 
 // DequeueReport keeps a pending comment even when a newer admission owns the check.
