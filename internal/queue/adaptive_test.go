@@ -391,3 +391,29 @@ func TestAdaptiveWindowFailureAtInitialFloorHasNoHalvingEvidence(t *testing.T) {
 		t.Fatal("failure at floor recorded a halving")
 	}
 }
+
+func TestRetryPassRestoresSpeculationWithHighFailureEstimate(t *testing.T) {
+	cfg, s, now := adaptiveState(t, 2, 7)
+	for range 4 {
+		var b *Batch
+		s, b = admitChain(t, cfg, s, now)
+		s = confirmOriginal(s, b, ChecksFailed)
+		d := onlyAction[Dequeue](t, Plan(cfg, s, now))
+		s = Apply(s, Dequeued{PR: d.PR, AdmissionID: d.AdmissionID, Reason: d.Reason})
+	}
+	s, b := admitChain(t, cfg, s, now)
+	s = Apply(s, retryObservation(cfg, s, 7, "failure"))
+	s = requestRetry(t, cfg, s, now)
+	s = dispatchRetry(t, cfg, s, now, false)
+	s = Apply(s, retryObservation(cfg, s, 8, "success"))
+	onlyAction[Land](t, Plan(cfg, s, now))
+	s = settleChain(s, b, now)
+	if failures, samples := s.FailureEstimate(); failures != 4 || samples != 5 || s.Window(cfg) != 2 {
+		t.Fatalf("after recovery: failures=%d samples=%d window=%d", failures, samples, s.Window(cfg))
+	}
+	s, first := admitChain(t, cfg, s, now)
+	_, next := admitChain(t, cfg, s, now)
+	if next.ParentBatchID != first.ID {
+		t.Fatal("did not pipeline the next batch")
+	}
+}

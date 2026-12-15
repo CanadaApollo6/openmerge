@@ -462,7 +462,7 @@ func TestRollbackBeforeMarkLandedRemainsVisible(t *testing.T) {
 	}
 	marked := false
 	for _, body := range f.Comments(repo, 1) {
-		marked = marked || strings.Contains(body, "Landed in ["+landed+"]")
+		marked = marked || strings.Contains(body, "Landed on main as ["+landed+"]") && strings.Contains(body, "(batch b1)")
 	}
 	if !marked {
 		t.Fatal("restored landing omitted landed marker")

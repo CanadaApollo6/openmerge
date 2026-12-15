@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -38,7 +39,7 @@ func TestChainSummaryRootAndMixedWorkerFailure(t *testing.T) {
 				}
 			}
 		}
-		assertSummary("Batch b1; chain position 1; 0 batches ahead; check retry observed")
+		assertSummary("Batch b1; chain position 1; 0 batches ahead")
 		state, _, err := s.store.Load(t.Context(), w.id)
 		must(t, err)
 		b := state.Active
@@ -57,4 +58,49 @@ func TestChainSummaryRootAndMixedWorkerFailure(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCheckDequeueCommentsIdentifyTheFailedAdmission(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retry=%t", retry), func(t *testing.T) {
+			config := repositoryConfig
+			if retry {
+				config += "    checks: {retry_failed: 1}\n"
+			}
+			s, w, f, _ := fixture(t, config)
+			const job = "https://github.test/owner/repo/actions/runs/100/job/101"
+			f.OnTestRef(func(sha string, _ []int) {
+				f.SetCheckRuns(repo, sha, []forge.CheckRun{
+					{ID: 100, Name: "advisory", State: forge.Failure},
+					{ID: 101, Name: "ci", State: forge.Failure, URL: job},
+				})
+			})
+			for i := 1; i <= 2; i++ {
+				f.AddComment(repo, 1, "writer", "@openmerge queue")
+				must(t, s.cycle(t.Context(), w))
+				state, _, err := s.store.Load(t.Context(), w.id)
+				must(t, err)
+				if len(state.Entries) != 0 {
+					t.Fatalf("failed PR still queued: %+v", state.Entries)
+				}
+				s, err = New(t.Context(), s.store, []Target{w.Target}, s.options)
+				must(t, err)
+				w = s.queues[0]
+				must(t, s.cycle(t.Context(), w))
+				var notices []string
+				for _, c := range f.CommentRecords(repo, 1) {
+					if strings.HasPrefix(c.Body, "Dequeued") {
+						notices = append(notices, c.Body)
+					}
+				}
+				if len(notices) != i {
+					t.Fatalf("after %d failures got comments %v", i, f.Comments(repo, 1))
+				}
+				body := notices[i-1]
+				if !strings.Contains(body, fmt.Sprintf("batch b%d", i)) || !strings.Contains(body, "ci") || strings.Contains(body, "advisory") || !strings.Contains(body, job) {
+					t.Fatalf("wrong failure evidence: %s", body)
+				}
+			}
+		})
+	}
 }
