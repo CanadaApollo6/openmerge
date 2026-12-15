@@ -296,8 +296,12 @@ func (d *Driver) own(run *gh.CheckRun) bool {
 }
 
 // CheckRuns includes every rerun and legacy status. GitHub assigns increasing
-// native IDs within each source's history. Suite state overrides stale run results.
+// native IDs within each source's history.
 func (d *Driver) CheckRuns(ctx context.Context, repo forge.RepoRef, sha string) ([]forge.CheckRun, error) {
+	return d.observeChecks(ctx, repo, sha, false)
+}
+
+func (d *Driver) observeChecks(ctx context.Context, repo forge.RepoRef, sha string, retry bool) ([]forge.CheckRun, error) {
 	owner, name, err := splitRepo(repo)
 	if err != nil {
 		return nil, err
@@ -318,16 +322,20 @@ func (d *Driver) CheckRuns(ctx context.Context, repo forge.RepoRef, sha string) 
 		page = res.NextPage
 	}
 	result := []forge.CheckRun{}
+	running := make(map[int]pendingQueueJob)
 	for _, run := range runs {
 		if !d.own(run) {
 			state := checkState(run.GetStatus(), run.GetConclusion())
 			suite := suites[run.GetCheckSuite().GetID()]
-			if run.GetCheckSuite().GetID() <= 0 || suite.GetStatus() != "completed" || run.GetApp().GetID() <= 0 {
-				state = forge.Pending
-			}
 			id := uint64(max(run.GetID(), 0))
 			source := "app:" + strconv.FormatInt(run.GetApp().GetID(), 10)
 			workflowID := uint64(max(workflowRunID(run, d.app.git, owner, name), 0))
+			if canSettleBeforeSuite(run, suite, sha, workflowID, state, retry) {
+				running[len(result)] = pendingQueueJob{suite.GetID(), state}
+			}
+			if suite.GetID() <= 0 || suite.GetStatus() != "completed" || run.GetApp().GetID() <= 0 {
+				state = forge.Pending
+			}
 			workflowURL := ""
 			checkURL := ""
 			if workflowID > 0 {
@@ -357,8 +365,25 @@ func (d *Driver) CheckRuns(ctx context.Context, repo forge.RepoRef, sha string) 
 		}
 		page = res.NextPage
 	}
+	if retry || len(running) != 0 {
+		if err := d.resolveJobAttempts(ctx, owner, name, sha, result, running, retry); err != nil {
+			return nil, err
+		}
+	}
 	return result, nil
 }
+
+func canSettleBeforeSuite(run *gh.CheckRun, suite *gh.CheckSuite, sha string, workflowID uint64, state forge.CheckState, retry bool) bool {
+	if state == forge.Pending || retry && state != forge.Success {
+		return false
+	}
+	if workflowID == 0 || run.GetID() <= 0 || suite.GetID() <= 0 || suite.GetApp().GetID() != githubActionsAppID {
+		return false
+	}
+	return suite.GetStatus() == "in_progress" && strings.HasPrefix(suite.GetHeadBranch(), "openmerge/queue/") &&
+		sha != "" && run.GetHeadSHA() == sha && suite.GetHeadSHA() == sha
+}
+
 func checkState(status, conclusion string) forge.CheckState {
 	if status != "completed" {
 		return forge.Pending
@@ -437,6 +462,9 @@ func (d *Driver) ReportStatus(ctx context.Context, repo forge.RepoRef, pr int, h
 	}
 	for _, run := range runs {
 		if d.own(run) && run.GetExternalID() == external {
+			if status == "in_progress" && run.GetStatus() == "completed" {
+				break
+			}
 			_, _, err = d.client.Checks.UpdateCheckRun(ctx, owner, name, run.GetID(), gh.UpdateCheckRunOptions{Name: "OpenMerge", Status: &status, Conclusion: end, CompletedAt: completed, Output: output})
 			return safeError(err)
 		}
@@ -481,8 +509,8 @@ func (d *Driver) Comment(ctx context.Context, repo forge.RepoRef, pr int, key, b
 // MarkLanded links the already-landed commit before closing. A crash between the
 // two writes is repaired by the next call; GitHub cannot mark a squash/rebase as
 // natively merged after an external push, and no merge endpoint is used.
-func (d *Driver) MarkLanded(ctx context.Context, repo forge.RepoRef, pr int, sha string) error {
-
+func (d *Driver) MarkLanded(ctx context.Context, repo forge.RepoRef, pr int, receipt forge.LandingReceipt) error {
+	sha := receipt.SHA
 	if err := forge.ValidatePRNumber(pr); err != nil {
 		return err
 	}
@@ -490,7 +518,7 @@ func (d *Driver) MarkLanded(ctx context.Context, repo forge.RepoRef, pr int, sha
 	if err != nil {
 		return err
 	}
-	if err = d.Comment(ctx, repo, pr, "landed/"+sha, fmt.Sprintf("Landed in [%s](%s%s/commit/%s).", sha, d.app.git.String(), repo.Path, sha)); err != nil {
+	if err = d.Comment(ctx, repo, pr, "landed/"+sha, receipt.Comment(d.app.git.String()+repo.Path+"/commit/"+sha)); err != nil {
 		return err
 	}
 	current, _, err := d.client.PullRequests.Get(ctx, owner, name, pr)

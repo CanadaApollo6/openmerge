@@ -244,6 +244,7 @@ type wireReportStatus struct {
 }
 
 type wireMarkLanded struct {
+	BatchID   string `json:"batch_id,omitempty"`
 	PR        int    `json:"pr"`
 	HeadSHA   string `json:"head_sha"`
 	LandedSHA string `json:"landed_sha"`

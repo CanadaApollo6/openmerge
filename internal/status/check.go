@@ -1,8 +1,10 @@
 package status
 
 import (
+	"cmp"
 	"fmt"
 	"html"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -237,4 +239,89 @@ func WaitingCheckText(q *Queue, e Entry, sanitizer *diagnostic.Sanitizer) string
 	r := deriveWaitingReason(q, e, false)
 	clean, _ := sanitizer.SanitizeTextRedacted(waitingText(r))
 	return checkText(clean, 1200)
+}
+
+func checkDequeueNotice(event queue.Dequeued, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) string {
+	if event.Reason != queue.ChecksFailed && event.Reason != queue.ChecksTimeout {
+		return ""
+	}
+	text := "Dequeued"
+	if batch != nil && batch.ID != "" {
+		text += " from batch " + batch.ID
+	}
+	return text + ". " + dequeueCause(event.Reason, batch, sanitizer)
+}
+
+func dequeueCause(reason queue.DequeueReason, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) string {
+	timeout := reason == queue.ChecksTimeout
+	missing := "Required checks failed."
+	if timeout {
+		missing = "Required checks timed out."
+	}
+	if batch == nil {
+		return missing
+	}
+	runs := batch.LastObservedRuns
+	if retry := batch.CheckRetry; retry != nil {
+		if retry.OutcomeUnknown {
+			if timeout {
+				return missing
+			}
+			return "OpenMerge lost Actions access and could not verify the retry."
+		}
+		runs = retry.ObservedRuns
+	}
+	hasFailure := !timeout && slices.ContainsFunc(runs, func(run queue.CheckRun) bool {
+		return !run.RetryIgnored && run.State == "failure"
+	})
+	var first, workflow string
+	for _, run := range runs {
+		if run.RetryIgnored || run.State == "success" || (run.State == "pending") != timeout {
+			continue
+		}
+		if hasFailure && run.State != "failure" {
+			continue
+		}
+		name := strings.ReplaceAll(sanitizer.Sanitize(run.Name), "`", "'")
+		result := "failed"
+		switch run.State {
+		case "pending":
+			result = "timed out"
+		case "cancelled", "skipped":
+			result = "was " + run.State
+		case "neutral":
+			result = "finished neutral"
+		}
+		cause := fmt.Sprintf("`%s` %s.", name, result)
+		target := sanitizer.Sanitize(run.URL)
+		if jobLink.MatchString(target) {
+			return cause + " " + target
+		}
+		if !workflowLink.MatchString(target) {
+			target = sanitizer.Sanitize(run.WorkflowRunURL)
+		}
+		if workflow == "" && workflowLink.MatchString(target) {
+			workflow = cause + " " + target
+		}
+		if first == "" {
+			first = cause
+		}
+	}
+	return cmp.Or(workflow, first, missing)
+}
+
+const actionsRun = `^https://[a-zA-Z0-9.:-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?`
+
+var jobLink = regexp.MustCompile(actionsRun + `/jobs?/[0-9]+$`)
+var workflowLink = regexp.MustCompile(actionsRun + `$`)
+
+// DequeueReport keeps a pending comment even when a newer admission owns the check.
+func (q *Queue) DequeueReport(report queue.ReportStatus) (body string, superseded bool) {
+	e := q.known[report.PR]
+	key := report.Key()
+	body, pending := q.dequeueComments[key]
+	if q.dependencyRedacted {
+		body = ""
+	}
+	return body, pending && e.dequeueKey != key
 }

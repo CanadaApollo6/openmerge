@@ -201,12 +201,12 @@ func (f *faultForge) ReportStatus(ctx context.Context, repo forge.RepoRef, pr in
 	return f.Forge.ReportStatus(ctx, repo, pr, head, status)
 }
 
-func (f *faultForge) MarkLanded(ctx context.Context, repo forge.RepoRef, number int, sha string) error {
+func (f *faultForge) MarkLanded(ctx context.Context, repo forge.RepoRef, number int, receipt forge.LandingReceipt) error {
 	defer f.sim.observeWrite()
 	if err := f.before("MarkLanded"); err != nil {
 		return err
 	}
-	return f.Forge.MarkLanded(ctx, repo, number, sha)
+	return f.Forge.MarkLanded(ctx, repo, number, receipt)
 }
 
 func (f *faultForge) Comment(ctx context.Context, repo forge.RepoRef, pr int, key, body string) error {

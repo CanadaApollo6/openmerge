@@ -32,7 +32,7 @@ func TestHeadCleanupRequiresConfirmedLandingAndCompletedClosure(t *testing.T) {
 				t.Fatal("cleanup did not wait for PR closure")
 			}
 			if method != Merge {
-				s = Apply(s, ActionCompleted{Key: (MarkLanded(cleanup)).Key()})
+				s = Apply(s, ActionCompleted{Key: cleanup.closure().Key()})
 			}
 			if !hasCleanup(s) {
 				t.Fatal("cleanup lost after closure")

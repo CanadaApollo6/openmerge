@@ -221,7 +221,7 @@ func TestEveryForgeCallBoundary(t *testing.T) {
 		"CheckRuns":    func() error { _, e := s.boundary.CheckRuns(context.Background(), s.repo, ""); return e },
 		"DeleteRef":    func() error { return s.boundary.DeleteRef(context.Background(), s.repo, "") },
 		"ReportStatus": func() error { return s.boundary.ReportStatus(context.Background(), s.repo, 1, "", forge.Status{}) },
-		"MarkLanded":   func() error { return s.boundary.MarkLanded(context.Background(), s.repo, 1, "") },
+		"MarkLanded":   func() error { return s.boundary.MarkLanded(context.Background(), s.repo, 1, forge.LandingReceipt{}) },
 		"Comment":      func() error { return s.boundary.Comment(context.Background(), s.repo, 1, "", "") },
 		"BuildTestRef": func() error {
 			_, e := s.boundary.BuildTestRef(context.Background(), s.repo, forge.BuildRequest{}, forge.PushOptions{})

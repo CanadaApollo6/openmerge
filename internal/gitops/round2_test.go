@@ -28,7 +28,7 @@ func (d *r2Driver) CheckRuns(context.Context, forge.RepoRef, string) ([]forge.Ch
 	return nil, nil
 }
 
-func (d *r2Driver) MarkLanded(_ context.Context, _ forge.RepoRef, pr int, _ string) error {
+func (d *r2Driver) MarkLanded(_ context.Context, _ forge.RepoRef, pr int, _ forge.LandingReceipt) error {
 	d.closed = append(d.closed, pr)
 	return nil
 }

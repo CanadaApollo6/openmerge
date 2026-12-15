@@ -152,7 +152,7 @@ func (a MarkLanded) Validate() error {
 
 // Validate pins cleanup to the landed PR and original head.
 func (a DeleteHeadBranch) Validate() error {
-	return (MarkLanded(a)).Validate()
+	return a.closure().Validate()
 }
 
 // Validate requires a durable composition, base and recorded clock origin.

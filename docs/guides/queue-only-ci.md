@@ -346,6 +346,50 @@ and `r = 1`, "after" is `N × (L + F)`, which costs more than `N × F`. Measure
 your own `P`, `B` and `r` before promising savings, and count failed,
 retried and cancelled queue builds in `r`.
 
+## Filter steps on a new queue branch
+
+Every batch gets a new ref, so the push event can have an all-zero
+`before`. For a queue targeting `main`, check out the pushed SHA with
+`fetch-depth: 0` and compare its tree with the fetched `origin/main`. Keep the
+required job running. Use the result to skip only expensive steps inside it.
+
+This example selects Rust work. Add every shared input that can affect the
+job, including build scripts, CI configuration and lockfiles. Use it only
+for queue pushes targeting the named base.
+
+```python
+import subprocess
+
+
+def needs_rust(event):
+    head = event.get("after")
+    ref = event.get("ref") or ""
+    if not head or not ref.startswith("refs/heads/openmerge/queue/main/"):
+        return True
+    try:
+        base = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"],
+            text=True,
+        ).strip()
+        if head == base:
+            return True
+        subprocess.run(["git", "merge-base", "--is-ancestor", base, head], check=True)
+        paths = subprocess.check_output([
+            "git", "diff", "--no-renames", "--name-only", "-z", base, head, "--",
+        ]).split(b"\0")
+    except (OSError, subprocess.CalledProcessError):
+        return True
+    return any(path.startswith((b"crates/", b".github/", b"scripts/"))
+               or path in (b"Cargo.toml", b"Cargo.lock") for path in paths)
+```
+
+The comparison includes unlanded predecessors in a speculative chain. A
+diff against `HEAD^` can miss earlier PRs in the batch or see only the empty
+fast-forward marker. Missing history or a base that has moved past the
+tested commit runs the full job. Keep the required job reporting success
+when no relevant input changed. Schedule periodic full runs for checks
+that can change without a source edit, such as dependency audits.
+
 ## Pitfalls
 
 - **A flaky full suite now hits the queue only.** PR authors no longer see
@@ -357,8 +401,8 @@ retried and cancelled queue builds in `r`.
 - **Path filters.** A workflow skipped by `paths:`, `paths-ignore:` or
   branch filtering produces no check run. A required `queue-full` then never
   arrives, and the batch waits until `check_timeout`. Never put path filters on
-  the queue workflow. To skip work, filter inside the job and still report a
-  real result. Path filters on `pr-light` are fine while it is not required.
+  the queue workflow. To skip work, [filter steps inside the job](#filter-steps-on-a-new-queue-branch)
+  and still report a real result. Path filters on `pr-light` are fine while it is not required.
 - **Required checks that never run.** A required name nothing produces on
   queue pushes looks like slow CI, not an error. Common causes: a typo, a
   renamed job, a matrix member name, or a workflow that triggers only on

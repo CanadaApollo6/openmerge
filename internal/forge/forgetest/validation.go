@@ -262,9 +262,9 @@ func runDriverValidation(t *testing.T, factory func(*testing.T) Env) {
 			invalidInput(t, err)
 			invalidInput(t, e.Driver.ReportStatus(ctx, e.Repo, number, head, forge.Status{State: forge.Queued}))
 			invalidInput(t, e.Driver.Comment(ctx, e.Repo, number, "valid", "body"))
-			invalidInput(t, e.Driver.MarkLanded(ctx, e.Repo, number, head))
+			invalidInput(t, e.Driver.MarkLanded(ctx, e.Repo, number, forge.LandingReceipt{SHA: head, Base: e.Base, BatchID: "b1"}))
 		}
-		invalidInput(t, e.Driver.MarkLanded(ctx, e.Repo, pr, "bad--sha"))
+		invalidInput(t, e.Driver.MarkLanded(ctx, e.Repo, pr, forge.LandingReceipt{SHA: "bad--sha", Base: e.Base, BatchID: "b1"}))
 		if len(e.Comments(pr)) != 0 || len(e.Statuses(pr)) != 0 {
 			t.Fatal("invalid input mutated comments or statuses")
 		}
@@ -292,8 +292,10 @@ func runDriverValidation(t *testing.T, factory func(*testing.T) Env) {
 			"CheckRuns":             func() error { _, err := e.Driver.CheckRuns(ctx, e.Repo, head); return err },
 			"DeleteRef":             func() error { return e.Driver.DeleteRef(ctx, e.Repo, e.Base) },
 			"ReportStatus":          func() error { return e.Driver.ReportStatus(ctx, e.Repo, pr, head, forge.Status{State: forge.Queued}) },
-			"MarkLanded":            func() error { return e.Driver.MarkLanded(ctx, e.Repo, pr, head) },
-			"Comment":               func() error { return e.Driver.Comment(ctx, e.Repo, pr, "valid", "body") },
+			"MarkLanded": func() error {
+				return e.Driver.MarkLanded(ctx, e.Repo, pr, forge.LandingReceipt{SHA: head, Base: e.Base, BatchID: "b1"})
+			},
+			"Comment": func() error { return e.Driver.Comment(ctx, e.Repo, pr, "valid", "body") },
 		}
 		for name, call := range calls {
 			t.Run(name, func(t *testing.T) {
@@ -308,11 +310,11 @@ func runDriverValidation(t *testing.T, factory func(*testing.T) Env) {
 		e := factory(t)
 		pr := e.PRs[0]
 		ctx := t.Context()
-		must(t, e.Driver.MarkLanded(ctx, e.Repo, pr.Number, pr.HeadSHA))
+		must(t, e.Driver.MarkLanded(ctx, e.Repo, pr.Number, forge.LandingReceipt{SHA: pr.HeadSHA, Base: e.Base, BatchID: "b1"}))
 		must(t, e.Driver.Comment(ctx, e.Repo, pr.Number, "landed/"+pr.HeadSHA, "duplicate"))
 		comments, err := e.Driver.ListComments(ctx, e.Repo, pr.Number, time.Time{})
 		must(t, err)
-		if len(comments) != 1 || !strings.Contains(comments[0].Body, "<!-- openmerge:key=landed/"+pr.HeadSHA+" -->") {
+		if len(comments) != 1 || !strings.Contains(comments[0].Body, "(batch b1)") || !strings.Contains(comments[0].Body, "<!-- openmerge:key=landed/"+pr.HeadSHA+" -->") {
 			t.Fatalf("landed comment retry=%+v", comments)
 		}
 	})

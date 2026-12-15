@@ -42,7 +42,7 @@ For conditional HTTP reads, cache only a single syntactically valid strong or we
 
 ## Statuses
 
-A driver upserts one OpenMerge status per `(repo, PR, head SHA)`. `Status` has a normalized `State`, a stable machine-readable `Reason` (for example `untrusted`, `head-changed`, `build-failed`), and a human-readable `Summary`. The `Reason` is never used as the forge conclusion.
+A driver upserts one current OpenMerge status per `(repo, PR, head SHA)`. On GitHub, an active state after a completed check starts a new run. Subsequent writes use the newest App-owned run with the same external ID. `Status` has a normalized `State`, a stable machine-readable `Reason` (for example `untrusted`, `head-changed`, `build-failed`), and a human-readable `Summary`. The `Reason` is never used as the forge conclusion.
 
 | State | Check-run conclusion | Commit-status API |
 |---|---|---|
@@ -63,7 +63,7 @@ The executor aggregates as follows:
 - Drivers preserve the suite's triggering branch in `CheckRun.HeadBranch` (without `refs/heads/`), with empty meaning unknown. The executor applies the [queue CI provenance contract](operating.md#queue-ci-provenance) for every method before either aggregation policy. `status:` sources identify commit statuses, which lack branch provenance and remain accepted under the trust requirements documented there.
 - A required name reported by more than one source is ambiguous and stays pending, even if every source reports success. A missing source also stays pending. The executor emits `ChecksReopened` followed by `ChecksRefreshed`, emits no terminal `ChecksCompleted`, and returns `executor.CheckSourceAmbiguityError` with the name and sorted sources for the server to surface. Unrequired names do not block the batch.
 - Within one source, the newest run of each name wins, regardless of response order. A pending rerun supersedes an older result.
-- A matching GitHub check run whose suite is not completed is pending even if the run still reports an old success. Missing suite observations have unknown provenance and are ignored; unknown producer identities stay pending when provenance matches. Drivers must refresh suite state and branch as well as run state. GitHub `check_suite` requested/rerequested/completed and `check_run` rerequested/completed webhooks normalize to `ChecksChanged{SHA}` and trigger these reads.
+- An incomplete GitHub suite normally keeps its jobs pending. For an in-progress Actions suite on a queue ref, a completed job can count once the driver verifies the push workflow, suite, SHA, branch and current attempt. It matches the check-run ID to a job from that attempt. With retries enabled, only success can settle early. Missing suite observations have unknown provenance and are ignored; unknown producer identities stay pending when provenance matches. Drivers must refresh suite state and branch as well as run state. GitHub `check_suite` requested/rerequested/completed and `check_run` rerequested/completed webhooks normalize to `ChecksChanged{SHA}` and trigger these reads.
 - Cancelled counts as failure until a newer run supersedes it.
 - Skipped and neutral count as failure unless the `AllowSkippedNeutral` option is set.
 - A required check with no run, or an unknown state, is pending.
@@ -199,7 +199,7 @@ git push --atomic \
 - A refused build or landing leaves every ref and PR unchanged.
 - OpenMerge needs permission to push to the protected base branch, for example as an always-allowed ruleset bypass on GitHub.
 
-After a landing with merge commits or fast-forward, the forge marks the PRs merged because their heads are reachable. After squash or rebase it does not, so the planner emits `MarkLanded` for each PR. `Driver.MarkLanded` closes the PR with a link to the landed commit, or uses the forge's native mark-merged where one exists. It is idempotent and never merges again. Immediately before calling `Driver.MarkLanded`, the executor freshly reads the base and verifies that the landed commit equals the tip or is its ancestor. An absent commit returns `executor.ErrLandingNotOnBase` without calling the driver, closing the PR, or acknowledging the action. `MarkLanded` carries no attempt ID, so that error's attempt ID is empty. These checks detect external rollbacks observed at verification; they cannot prevent subsequent external rewrites.
+After a landing with merge commits or fast-forward, the forge marks the PRs merged because their heads are reachable. After squash or rebase it does not, so the planner emits `MarkLanded` for each PR. `Driver.MarkLanded` closes the PR with the base, a link to the landed commit and the batch ID (when recorded), or uses the forge's native mark-merged where one exists. It is idempotent and never merges again. Immediately before calling `Driver.MarkLanded`, the executor freshly reads the base and verifies that the landed commit equals the tip or is its ancestor. An absent commit returns `executor.ErrLandingNotOnBase` without calling the driver, closing the PR, or acknowledging the action. `MarkLanded` carries no attempt ID, so that error's attempt ID is empty. These checks detect external rollbacks observed at verification; they cannot prevent subsequent external rewrites.
 
 ## The fence
 

@@ -418,6 +418,10 @@ type DeleteHeadBranch struct {
 
 func (DeleteHeadBranch) queueAction() {}
 
+func (a DeleteHeadBranch) closure() MarkLanded {
+	return MarkLanded{PR: a.PR, HeadSHA: a.HeadSHA, LandedSHA: a.LandedSHA}
+}
+
 // Key distinguishes landed heads while keeping retries of one cleanup stable.
 func (a DeleteHeadBranch) Key() string {
 	return fmt.Sprintf("pr/%d/delete-head/%s/%s", a.PR, a.HeadSHA, a.LandedSHA)
@@ -451,6 +455,7 @@ func (ReportStatus) queueAction()   {}
 
 // MarkLanded closes PRs whose heads are not reachable after squash or rebase.
 type MarkLanded struct {
+	BatchID            string
 	PR                 int
 	HeadSHA, LandedSHA string
 }
@@ -494,6 +499,16 @@ func (a DeleteRef) Key() string { return "ref/" + a.Ref + "/delete" }
 // Key distinguishes a later dequeue of the same PR from retries of this one.
 func (a Dequeue) Key() string {
 	return fmt.Sprintf("pr/%d/admission/%d/dequeue/%s/%s", a.PR, a.AdmissionID, a.scope, a.Reason)
+}
+
+// DequeueReportKey returns the pending report for this exact admission.
+func (s State) DequeueReportKey(event Dequeued) string {
+	for _, action := range s.effects {
+		if r, ok := action.(ReportStatus); ok && r.Status == "dequeued" && r.PR == event.PR && r.admission == event.AdmissionID {
+			return r.Key()
+		}
+	}
+	return ""
 }
 
 // Key distinguishes separate outcomes while keeping retries of one report stable.

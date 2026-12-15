@@ -680,7 +680,8 @@ type Comment struct {
 }
 
 // MarkLanded closes the PR and records one commit link across retries.
-func (f *Forge) MarkLanded(ctx context.Context, repo forge.RepoRef, number int, landedSHA string) error {
+func (f *Forge) MarkLanded(ctx context.Context, repo forge.RepoRef, number int, receipt forge.LandingReceipt) error {
+	landedSHA := receipt.SHA
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.failure(ctx, "MarkLanded"); err != nil {
@@ -702,7 +703,7 @@ func (f *Forge) MarkLanded(ctx context.Context, repo forge.RepoRef, number int, 
 		return fmt.Errorf("unknown landed commit %q", landedSHA)
 	}
 	key := "landed/" + landedSHA
-	created := r.keyedComment(number, key, "Landed in ["+landedSHA+"](/"+repo.Path+"/commit/"+landedSHA+")")
+	created := r.keyedComment(number, key, receipt.Comment("/"+repo.Path+"/commit/"+landedSHA))
 	if created || !pr.Closed {
 		r.updated[number] = time.Now().UTC()
 	}

@@ -77,8 +77,11 @@ func TestQueueInstructionsRealHeadsGitHubIdempotence(t *testing.T) {
 	pin.OpenMerge = nil
 	seed = queue.Apply(seed, pin)
 	q, _, _ = status.Project(store.Journal{Seed: seed}, 0, 0, nil)
-	must(t, f.driver.ReportStatus(t.Context(), testRepo, 1, head, forge.Status{State: forge.Queued, Summary: "Waiting" + status.QueueInstructions(&q)}))
-	if len(f.runs[head]) != 2 || f.runs[head][1].GetOutput().GetSummary() != "Waiting" || len(f.comments[1]) != 0 {
+	for range 2 {
+		must(t, f.driver.ReportStatus(t.Context(), testRepo, 1, head, forge.Status{State: forge.Queued, Summary: "Waiting" + status.QueueInstructions(&q)}))
+	}
+	if len(f.runs[head]) != 3 || f.runs[head][2].GetOutput().GetSummary() != "Waiting" || f.runs[head][2].GetStatus() != "in_progress" ||
+		f.runs[head][1].GetConclusion() != "failure" || foreign.GetOutput().GetSummary() != "foreign" || len(f.comments[1]) != 0 {
 		t.Fatal("rollback or quietness failed")
 	}
 }

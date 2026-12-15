@@ -2,6 +2,28 @@ package forge
 
 import "strings"
 
+// LandingReceipt identifies the verified commit used to close a squashed or rebased PR.
+type LandingReceipt struct {
+	SHA, Base, BatchID string
+}
+
+// Comment also handles older pending closures that predate the batch ID.
+func (r LandingReceipt) Comment(commitURL string) string {
+	intro := "Landed"
+	if r.Base != "" {
+		base := r.Base
+		if !ValidBatchID(base) {
+			base = "`" + strings.ReplaceAll(base, "`", "'") + "`"
+		}
+		intro += " on " + base
+	}
+	body := intro + " as [" + r.SHA + "](" + commitURL + ")"
+	if ValidBatchID(r.BatchID) {
+		body += " (batch " + r.BatchID + ")"
+	}
+	return body + "."
+}
+
 // ValidBatchID accepts the ASCII identifier alphabet used in generated messages.
 func ValidBatchID(id string) bool {
 	if id == "" {

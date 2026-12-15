@@ -408,6 +408,30 @@ by that push report this branch name; the repository's
 To run only a light suite on PRs and the full required suite on queue refs, see
 the [queue-only full CI guide](guides/queue-only-ci.md). It covers which check
 names a ruleset may require, workflow and ruleset examples, and migration.
+For a new batch ref with an all-zero `before`, [filter steps using the base
+branch](guides/queue-only-ci.md#filter-steps-on-a-new-queue-branch).
+
+A successful GitHub Actions job can satisfy `merge_when` while advisory jobs
+in the same workflow are running. This requires the GitHub App's
+`actions: read` permission. Without it, OpenMerge waits for the suite to
+finish. On refresh and again before landing, OpenMerge verifies the queue
+push, suite and SHA, then matches the job to the current workflow attempt.
+If it cannot verify the match, it waits for the suite to finish. A failed job with
+`retry_failed: 1` waits for workflow completion before a retry.
+
+After a final CI failure or timeout, OpenMerge explains the dequeue on the PR
+and links the job or workflow when available. A timeout notice names a
+pending job only when the policy explicitly requires that job to pass.
+If either of two jobs can satisfy a rule, the notice avoids blaming one
+of them. If the comment fails, the worker defers it for one minute or
+until the rate limit resets. Other PRs can proceed. Requeueing the same head starts a
+fresh active check. A squash or rebase can still appear as **Closed** on
+GitHub. Look for the OpenMerge comment with the base, commit link and batch ID
+before treating the PR as abandoned.
+
+Before rolling back to a version that predates batch IDs in landing
+receipts, drain pending `MarkLanded` actions. Older readers reject the
+new `batch_id` field.
 
 Each build publishes a unique tested SHA: a composed commit for merge, squash,
 or rebase, or an empty marker above the pinned head for fast-forward. The SHA
@@ -1301,7 +1325,14 @@ whether the fold actually revoked recorded success. Stored evidence is retained.
 
 ### Speculative testing with an adaptive window
 
-A queue may set `speculation.max_depth` above 1 to test a dependent chain:
+If `window: 1` persists after clean landings, check `speculation.max_depth`.
+Its default of 1 allows one batch at a time, even with `batch.max_size: 2`.
+Set `speculation: {max_depth: 2}` on the queue to test a second batch on
+top of the first when runners are available. A flake that passes on retry
+counts as a successful landing. The failure estimate `p̂` informs adaptive
+batch size only. It never holds the window at one.
+
+For example, a larger queue can test up to four batches in a chain.
 
 ```yaml
 queues:

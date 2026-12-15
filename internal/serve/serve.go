@@ -152,6 +152,7 @@ type worker struct {
 	diagnosticHeads         map[int]string
 	summaries               map[int]forge.PullRequestSummary
 	deferred                []string
+	commentRetryAt          map[string]time.Time
 	logState                queue.State
 	logWatermark            int64
 	logChecks               map[string]string
@@ -675,6 +676,14 @@ func (s *Server) cycle(ctx context.Context, w *worker) (result error) {
 	}
 	if state.PauseReason(w.plannerConfig(s.options.PollInterval)) == "" {
 		w.deferred = nil
+		now := time.Now()
+		for key, until := range w.commentRetryAt {
+			if now.Before(until) {
+				w.deferred = append(w.deferred, key)
+			} else {
+				delete(w.commentRetryAt, key)
+			}
+		}
 	}
 	if force {
 		if slices.ContainsFunc(state.Batches(), func(b *queue.Batch) bool { return b.Phase == queue.Testing }) {

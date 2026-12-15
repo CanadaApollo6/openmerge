@@ -11,6 +11,7 @@ import (
 // not encode. No default window is guessed when that configuration is absent.
 func ApplyPolicy(q *Queue, selected *Entry, cfg queue.Config, now time.Time) {
 	q.Window = q.state.Window(cfg)
+	q.maxDepth = cfg.MaxDepth()
 	q.BatchSize = q.state.BatchSize(cfg)
 	failures, samples := q.state.FailureEstimate()
 	q.FailureEstimate = &FailureEstimate{Failures: failures, Samples: samples, TargetPassRate: cfg.BatchTargetPassRate}

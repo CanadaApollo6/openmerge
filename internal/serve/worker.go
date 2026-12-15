@@ -41,6 +41,28 @@ func (s *Server) trustGate(ctx context.Context, w *worker, prs []queue.BatchPR) 
 	return nil
 }
 
+func (s *Server) commentOnDequeue(ctx context.Context, w *worker, report queue.ReportStatus, body string) error {
+	if body == "" {
+		return nil
+	}
+	key := report.Key()
+	err := w.Driver.Comment(ctx, w.repo(), report.PR, key+"/"+report.HeadSHA, body)
+	if err == nil {
+		return nil
+	}
+	var quota interface{ RetryAfter() time.Time }
+	if errors.As(err, &quota) {
+		w.reportingNext = quota.RetryAfter()
+	} else {
+		if w.commentRetryAt == nil {
+			w.commentRetryAt = make(map[string]time.Time)
+		}
+		w.commentRetryAt[key] = time.Now().Add(time.Minute)
+	}
+	s.options.Logger.Warn("dequeue comment deferred", "repository", w.Key.Repository, "pr", report.PR)
+	return store.ErrActionDeferred
+}
+
 func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedAction) (result error) {
 	if w.provenance != nil {
 		if err := s.store.RecoverProvenance(ctx, w.id); err != nil {
@@ -172,20 +194,14 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 	x.Speculative = cfg.MaxDepth() > 1
 	x.ChecksRetryFailed = cfg.RetryLimit()
 	x.CheckTimeout = cfg.CheckTimeout
+	x.ReferencesCheck = w.cfg.MergeWhen.ReferencesCheck
 	if batch != nil {
+		x.RequiredChecks = w.cfg.MergeWhen.RequiredChecks()
 		x.StartedTestingAt = batch.StartedTestingAt
 		x.CheckRetry = batch.CheckRetry
 		x.PreviousObservedRuns = batch.LastObservedRuns
-	}
-	if batch != nil {
 		x.PreviousUnboundChecks = state.BatchUnboundChecks(batch.ID)
-	}
-	x.ReferencesCheck = w.cfg.MergeWhen.ReferencesCheck
-	if cfg.RetryLimit() == 1 {
 		x.RetryFailure = func(checks []forge.CheckRun, name string) bool {
-			if batch == nil {
-				return false
-			}
 			prs := make([]forge.PullRequest, 0, len(batch.PRs))
 			for _, pin := range batch.PRs {
 				prs = append(prs, w.prs[pin.PR])
@@ -298,6 +314,15 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 		summary, err := s.ledgerSummary(actionCtx, w, report.PR)
 		if err != nil {
 			return err
+		}
+		if report.Status == "dequeued" && w.ledgerCache != nil {
+			body, superseded := w.ledgerCache.projection.DequeueReport(report)
+			if err := s.commentOnDequeue(actionCtx, w, report, body); err != nil {
+				return err
+			}
+			if superseded {
+				return emit(queue.ActionCompleted{Key: report.Key()})
+			}
 		}
 		if w.dependencies != nil && w.ledgerCache != nil {
 			q := &w.ledgerCache.projection
@@ -552,11 +577,11 @@ func (s *Server) report(ctx context.Context, w *worker) error {
 				status.Summary += fmt.Sprintf("; %d batches ahead", ahead)
 			}
 			provisional := batch.ProvisionalFailure
-			if retry := batch.CheckRetry; retry != nil {
-				status.Summary += "; " + checkRetryStatus(retry)
-				if provisional == "" && !retry.Confirmed && retry.RerunState == "failed" {
-					provisional = queue.ChecksFailed
-				}
+			if detail := checkRetryStatus(batch.CheckRetry); detail != "" {
+				status.Summary += "; " + detail
+			}
+			if retry := batch.CheckRetry; provisional == "" && retry != nil && !retry.Confirmed && retry.RerunState == "failed" {
+				provisional = queue.ChecksFailed
 			}
 			if provisional != "" {
 				status.Summary += "; provisional failure: " + string(provisional)
@@ -667,13 +692,10 @@ func (s *Server) report(ctx context.Context, w *worker) error {
 }
 
 func checkRetryStatus(retry *queue.CheckRetryState) string {
-	if retry == nil {
+	if retry == nil || retry.RerunState == "" || retry.RerunState == "failed" && !retry.Requested {
 		return ""
 	}
 	state := retry.RerunState
-	if state == "" {
-		state = "observed"
-	}
 	if state == "requested" && retry.Dispatched {
 		state = "running"
 	}

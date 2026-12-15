@@ -53,3 +53,19 @@ func TestAdaptiveStatusInputsAndBoundedSummary(t *testing.T) {
 		t.Fatalf("summary missing or unbounded: %s", text)
 	}
 }
+
+func TestWindowFullExplainsSerialAndReducedDepth(t *testing.T) {
+	for _, tc := range []struct {
+		maxDepth int
+		want     string
+	}{{0, "speculation.max_depth is 1"}, {4, "speculative window full"}} {
+		q := Queue{Window: 1, Chain: []*Batch{{ID: "b1"}}}
+		e := Entry{PR: 2, Position: 2, Status: "queued"}
+		cfg := queue.Config{SpeculationMaxDepth: tc.maxDepth}
+		q.state = queue.Apply(queue.State{}, (queue.Config{}).Applied("policy", strings.Repeat("a", 64)))
+		ApplyPolicy(&q, &e, cfg, time.Time{})
+		if e.Gate != "window-full" || !strings.Contains(e.WaitingReason.Text, tc.want) {
+			t.Errorf("max_depth %d: %+v", tc.maxDepth, e.WaitingReason)
+		}
+	}
+}

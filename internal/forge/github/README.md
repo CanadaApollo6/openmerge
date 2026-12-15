@@ -33,8 +33,10 @@ never appear in driver errors or logs.
 - Check runs use `filter=all`, and all review, check, status, and comment lists
   follow pagination. Native IDs order reruns within one producer. Check runs carry `Source:
   "app:<id>"` and a provider-supplied `Attempt` when a native ID repeats; statuses carry `Source: "status:<lowercase-creator-login>"`.
-  Check suites for the SHA are read on every check refresh. A queued, running,
-  or unknown suite state makes its run pending regardless of stale success.
+  Check suites for the SHA are read on every check refresh. Jobs in incomplete
+  suites stay pending unless an in-progress queue push proves the same SHA,
+  branch, suite and Actions attempt. The check-run ID must match a job
+  from that attempt. With retries enabled, only successful jobs can settle early.
   `HeadBranch` preserves the refreshed suite's `head_branch`; missing suites
   have unknown provenance. All methods follow the
   [queue CI provenance contract](../../../docs/operating.md#queue-ci-provenance).
@@ -58,7 +60,9 @@ never appear in driver errors or logs.
   refusal permits re-dispatch only under a fresh fenced intent. Every requested
   rerun has a deadline, using one hour when `check_timeout: 0`.
   Retry-enabled observations join Actions job run_attempt to each check-run ID,
-  preserving old jobs' original attempts. Default-off reads use no Actions API.
+  preserving old jobs' original attempts. With retries off, Actions reads
+  are limited to early completion on in-progress queue suites. Without
+  `actions: read`, the driver waits for suite completion.
   Missing `actions: write` is a WARN and leaves ordinary check processing
   available. Existing installations must approve the new permission in App
   installation settings before Actions retries can run. After the App owner
@@ -100,15 +104,16 @@ never appear in driver errors or logs.
   GitHub's `since` filters updated-at; the driver additionally filters created-at
   so an edit of an old command cannot become a new command. The server overlaps
   its timestamp cursor and dedupes by ID. `CanWrite` freshly authorizes commands.
-- One App-owned `OpenMerge` check is discovered by head SHA and external ID
-  `openmerge/pr/<number>`. queued/testing/landing map to `in_progress`; merged,
+- The newest App-owned `OpenMerge` check is discovered by head SHA and external
+  ID `openmerge/pr/<number>`. Requeueing a completed head creates a new run.
+  Queued/testing/landing map to `in_progress`; merged,
   dequeued, blocked, and paused map to completed checks with conclusions
   success, cancelled, failure, and action_required respectively. Output title
   includes state and Reason; output summary contains Summary (or the title if
   the supplied summary is empty).
 - Comments carry `<!-- openmerge:key=<key> -->`. Dedupe trusts only comments
   whose user login is `<app-slug>[bot]` and type is `Bot`.
-- `MarkLanded` posts a keyed link to the landed commit, then closes the PR.
+- `MarkLanded` posts the base, a keyed commit link and the batch ID, then closes the PR.
   GitHub cannot mark externally squashed/rebased commits as a native merge.
   Retrying repairs a crash between the two writes; it never invokes a merge API.
 - `DeleteRef` accepts a branch name or a full heads/tags ref. HTTP 404 and 422
@@ -334,13 +339,15 @@ For a PR with one current-head fork approver and at most one page per endpoint:
   permission). Same-repository PRs use **4**; a closed PR uses **1**. Declared
   file counts above the cap skip the files/recheck pair.
 - Active tested-SHA check refresh: **3 GETs** (check runs, suites, statuses),
-  shareable by all PRs in the same batch. Landing preflight repeats these **3 GETs**
-  before recording an attempt.
+  shared by all PRs in the batch. Early completion adds one workflow GET
+  and one GET per page of jobs for each candidate workflow. Retry-enabled
+  checks share these job reads. Landing preflight repeats the reads before
+  recording an attempt.
 - Polling-only command discovery: **1 GET** for a page of comments. Each command
   authorization adds a fresh `CanWrite` GET.
 
-Thus one open fork PR plus one active CI SHA uses **8 GETs/cycle**, or **9** with
-comment discovery. A warm unchanged cycle still makes 8/9 requests, typically
+Without the extra Actions reads, one open fork PR plus one active CI SHA
+uses **8 GETs/cycle**, or **9** with comment discovery. A warm unchanged cycle still makes 8/9 requests, typically
 all validated 304s and **zero primary-limit charges**. The in-cycle PR recheck
 can itself return 304 even on the first cycle. Changed responses charge only
 the pages returning 200. These are estimates, verified by

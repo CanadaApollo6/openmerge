@@ -776,7 +776,7 @@ func run(t *testing.T, newEnv func(t *testing.T) Env, driver bool) {
 				must(t, err)
 				for _, pr := range e.PRs {
 					for range 2 {
-						must(t, e.Driver.MarkLanded(ctx, e.Repo, pr.Number, sha))
+						must(t, e.Driver.MarkLanded(ctx, e.Repo, pr.Number, forge.LandingReceipt{SHA: sha, Base: e.Base, BatchID: "close"}))
 					}
 					got, err := e.Driver.PullRequest(ctx, e.Repo, pr.Number)
 					must(t, err)
@@ -1078,7 +1078,7 @@ func RunDriver(t *testing.T, factory func(t *testing.T) Env) {
 		e := newEnv(t)
 		for _, pr := range e.PRs {
 			for range 2 {
-				must(t, e.Driver.MarkLanded(ctx, e.Repo, pr.Number, e.BaseSHA))
+				must(t, e.Driver.MarkLanded(ctx, e.Repo, pr.Number, forge.LandingReceipt{SHA: e.BaseSHA, Base: e.Base}))
 			}
 			got, err := e.Driver.PullRequest(ctx, e.Repo, pr.Number)
 			must(t, err)
