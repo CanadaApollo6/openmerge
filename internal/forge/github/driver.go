@@ -322,7 +322,7 @@ func (d *Driver) observeChecks(ctx context.Context, repo forge.RepoRef, sha stri
 		page = res.NextPage
 	}
 	result := []forge.CheckRun{}
-	running := make(map[int]runningSuiteJob)
+	running := make(map[int]pendingQueueJob)
 	for _, run := range runs {
 		if !d.own(run) {
 			state := checkState(run.GetStatus(), run.GetConclusion())
@@ -330,12 +330,8 @@ func (d *Driver) observeChecks(ctx context.Context, repo forge.RepoRef, sha stri
 			id := uint64(max(run.GetID(), 0))
 			source := "app:" + strconv.FormatInt(run.GetApp().GetID(), 10)
 			workflowID := uint64(max(workflowRunID(run, d.app.git, owner, name), 0))
-			// A failed job must not consume the queue's retry while the
-			// workflow is still running. Other suites retain the usual gate.
-			if suite.GetStatus() == "in_progress" && state != forge.Pending && (!retry || state == forge.Success) &&
-				id > 0 && workflowID > 0 && suite.GetID() > 0 && suite.GetApp().GetID() == githubActionsAppID &&
-				sha != "" && run.GetHeadSHA() == sha && suite.GetHeadSHA() == sha && strings.HasPrefix(suite.GetHeadBranch(), "openmerge/queue/") {
-				running[len(result)] = runningSuiteJob{suite.GetID(), state}
+			if canSettleBeforeSuite(run, suite, sha, workflowID, state, retry) {
+				running[len(result)] = pendingQueueJob{suite.GetID(), state}
 			}
 			if suite.GetID() <= 0 || suite.GetStatus() != "completed" || run.GetApp().GetID() <= 0 {
 				state = forge.Pending
@@ -376,6 +372,18 @@ func (d *Driver) observeChecks(ctx context.Context, repo forge.RepoRef, sha stri
 	}
 	return result, nil
 }
+
+func canSettleBeforeSuite(run *gh.CheckRun, suite *gh.CheckSuite, sha string, workflowID uint64, state forge.CheckState, retry bool) bool {
+	if state == forge.Pending || retry && state != forge.Success {
+		return false
+	}
+	if workflowID == 0 || run.GetID() <= 0 || suite.GetID() <= 0 || suite.GetApp().GetID() != githubActionsAppID {
+		return false
+	}
+	return suite.GetStatus() == "in_progress" && strings.HasPrefix(suite.GetHeadBranch(), "openmerge/queue/") &&
+		sha != "" && run.GetHeadSHA() == sha && suite.GetHeadSHA() == sha
+}
+
 func checkState(status, conclusion string) forge.CheckState {
 	if status != "completed" {
 		return forge.Pending

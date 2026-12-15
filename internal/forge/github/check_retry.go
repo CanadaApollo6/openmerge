@@ -267,21 +267,19 @@ func (d *Driver) CheckRunsForRetry(ctx context.Context, repo forge.RepoRef, sha 
 	return d.observeChecks(ctx, repo, sha, true)
 }
 
-// A terminal check on a running queue suite stays pending until the workflow
-// and, on reruns, the job identify it as part of the current attempt.
-type runningSuiteJob struct {
+type pendingQueueJob struct {
 	suiteID int64
 	state   forge.CheckState
 }
 
-func (j runningSuiteJob) matches(check forge.CheckRun, workflow *gh.WorkflowRun, sha string) bool {
+func (j pendingQueueJob) matches(check forge.CheckRun, workflow *gh.WorkflowRun, sha string) bool {
 	return workflow.GetID() == int64(check.WorkflowRunID) && workflow.GetCheckSuiteID() == j.suiteID &&
 		workflow.GetHeadSHA() == sha && workflow.GetHeadBranch() == check.HeadBranch &&
 		workflow.GetEvent() == "push" && workflow.GetStatus() == "in_progress" && workflow.GetRunAttempt() > 0 &&
 		(check.AttemptInferred || check.Attempt == uint64(workflow.GetRunAttempt()))
 }
 
-func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string, checks []forge.CheckRun, running map[int]runningSuiteJob, retry bool) error {
+func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string, checks []forge.CheckRun, running map[int]pendingQueueJob, retry bool) error {
 	workflows := make(map[uint64]*gh.WorkflowRun)
 	jobs := make(map[uint64]map[uint64]*gh.WorkflowJob)
 	for i, check := range checks {
@@ -297,9 +295,12 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 			}
 			workflows[id] = workflow
 		}
-		// The first attempt has no retained jobs. Retry-enabled reads still
-		// need every observed workflow's jobs for the dispatch journal.
-		if !retry && (!active || !candidate.matches(check, workflows[id], sha) || workflows[id].GetRunAttempt() == 1) {
+		if active && !candidate.matches(check, workflows[id], sha) {
+			delete(running, i)
+			active = false
+		}
+		needsJobAttempt := retry || active && workflows[id].GetRunAttempt() > 1
+		if !needsJobAttempt {
 			continue
 		}
 		if _, seen := jobs[id]; seen {
@@ -313,7 +314,6 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 		if !isUnsupportedRerunError(err) {
 			return safeError(err)
 		}
-		// No partial job enrichment when Actions permission is missing.
 		for i := range checks {
 			if checks[i].Source == "app:15368" {
 				checks[i].RetryPermissionDenied = true
@@ -327,13 +327,11 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 		job := jobs[id][check.ID]
 		candidate, active := running[i]
 		workflow := workflows[id]
-		if active && candidate.matches(check, workflow, sha) {
+		if active {
 			if job != nil && !d.matchesQueueJob(job, workflow, owner+"/"+name, check.ID, candidate.state) {
 				continue
 			}
-			if job == nil && workflow.GetRunAttempt() == 1 || job.GetRunAttempt() == int64(workflow.GetRunAttempt()) {
-				checks[i].State = candidate.state
-			}
+			checks[i].State = candidate.stateForAttempt(job, workflow.GetRunAttempt())
 		}
 		if job != nil && (retry || active && checks[i].State != forge.Pending) {
 			checks[i].Attempt = uint64(job.GetRunAttempt())
@@ -341,6 +339,13 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 		}
 	}
 	return nil
+}
+
+func (j pendingQueueJob) stateForAttempt(job *gh.WorkflowJob, attempt int) forge.CheckState {
+	if job == nil && attempt == 1 || job.GetRunAttempt() == int64(attempt) {
+		return j.state
+	}
+	return forge.Pending
 }
 
 func (d *Driver) matchesQueueJob(job *gh.WorkflowJob, workflow *gh.WorkflowRun, repo string, checkID uint64, state forge.CheckState) bool {

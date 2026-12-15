@@ -180,7 +180,6 @@ func TestReportStatusRequeueOnSameHead(t *testing.T) {
 	report(forge.Testing)
 	report(forge.Dequeued)
 	cancelled := f.runs[sha][0]
-	// An older open run must not be reused past a newer cancellation.
 	older := *cancelled
 	older.ID, older.Status, older.Conclusion = new(int64(1)), new("in_progress"), nil
 	f.runs[sha] = append(f.runs[sha], &older)
