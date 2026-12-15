@@ -35,8 +35,8 @@ never appear in driver errors or logs.
   "app:<id>"` and a provider-supplied `Attempt` when a native ID repeats; statuses carry `Source: "status:<lowercase-creator-login>"`.
   Check suites for the SHA are read on every check refresh. Jobs in incomplete
   suites stay pending unless an in-progress queue push proves the same SHA,
-  branch, suite and Actions attempt. Reruns also require a matching job
-  attempt. With retries enabled, only successful jobs can settle early.
+  branch, suite and Actions attempt. The check-run ID must match a job
+  from that attempt. With retries enabled, only successful jobs can settle early.
   `HeadBranch` preserves the refreshed suite's `head_branch`; missing suites
   have unknown provenance. All methods follow the
   [queue CI provenance contract](../../../docs/operating.md#queue-ci-provenance).
@@ -339,9 +339,10 @@ For a PR with one current-head fork approver and at most one page per endpoint:
   permission). Same-repository PRs use **4**; a closed PR uses **1**. Declared
   file counts above the cap skip the files/recheck pair.
 - Active tested-SHA check refresh: **3 GETs** (check runs, suites, statuses),
-  shared by all PRs in the batch. Early completion adds one GET per candidate
-  workflow. Reruns and retry-enabled checks also read job pages. Landing
-  preflight repeats the reads before recording an attempt.
+  shared by all PRs in the batch. Early completion adds one workflow GET
+  and one GET per page of jobs for each candidate workflow. Retry-enabled
+  checks share these job reads. Landing preflight repeats the reads before
+  recording an attempt.
 - Polling-only command discovery: **1 GET** for a page of comments. Each command
   authorization adds a fresh `CanWrite` GET.
 

@@ -35,6 +35,17 @@ func (a *rerunAPI) addJob(id int64, name, status, conclusion string) {
 func TestQueueChecksWhileAdvisoryJobsRun(t *testing.T) {
 	a := newRunningQueueAPI(t)
 	a.addJob(702, "Lint", "completed", "success")
+	old := a.api.override
+	a.api.override = func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/700/jobs") {
+			a.api.json(w, &gh.Jobs{Jobs: []*gh.WorkflowJob{
+				{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/701"), RunAttempt: new(int64(1))},
+				{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/702"), RunAttempt: new(int64(1))},
+			}})
+			return true
+		}
+		return old(w, r)
+	}
 	a.addJob(703, "Frontend e2e (1/5)", "in_progress", "")
 	f := a.api
 	for _, retry := range []bool{false, true} {
@@ -51,8 +62,8 @@ func TestQueueChecksWhileAdvisoryJobsRun(t *testing.T) {
 		}
 	}
 	const workflow = "GET repos/acme/project/actions/runs/700"
-	if f.calls[workflow] != 2 || f.calls[workflow+"/jobs"] != 1 {
-		t.Fatalf("want one workflow GET per read and jobs only on retry: %v", f.calls)
+	if f.calls[workflow] != 2 || f.calls[workflow+"/jobs"] != 2 {
+		t.Fatalf("want one workflow GET and one jobs GET per read: %v", f.calls)
 	}
 }
 
@@ -238,5 +249,27 @@ func TestQueueChecksDeferFailedJobRetry(t *testing.T) {
 	must(t, err)
 	if a.posts[700] != 1 {
 		t.Fatalf("retry dispatches: %v", a.posts)
+	}
+}
+
+func TestQueueChecksRejectFirstAttemptWithoutCurrentJob(t *testing.T) {
+	for _, jobs := range [][]*gh.WorkflowJob{nil, {
+		{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/701"), RunAttempt: new(int64(1))},
+		{CheckRunURL: new("https://github.test/api/v3/repos/acme/project/check-runs/704"), RunAttempt: new(int64(2)), Status: new("in_progress")},
+	}} {
+		a := newRunningQueueAPI(t)
+		old := a.api.override
+		a.api.override = func(w http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/700/jobs") {
+				a.api.json(w, &gh.Jobs{Jobs: jobs})
+				return true
+			}
+			return old(w, r)
+		}
+		checks, err := a.api.driver.CheckRuns(t.Context(), testRepo, a.sha)
+		must(t, err)
+		if checks[0].State != forge.Pending {
+			t.Errorf("accepted attempt 1 with missing or newer job: %+v", checks)
+		}
 	}
 }

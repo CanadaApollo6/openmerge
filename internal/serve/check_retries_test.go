@@ -237,6 +237,11 @@ func TestDequeueCommentRefusalDoesNotStallQueue(t *testing.T) {
 	f.AddComment(repo, 2, "writer", "@openmerge queue")
 	must(t, s.cycle(t.Context(), w))
 	must(t, s.cycle(t.Context(), w))
+	pr, err := f.PullRequest(t.Context(), repo, 1)
+	must(t, err)
+	if status := f.Statuses(repo, 1)[pr.HeadSHA]; status.State != forge.Dequeued || status.Reason != string(queue.ChecksFailed) {
+		t.Fatalf("refused comment left check in %+v", status)
+	}
 	tip, err := f.ReadRef(t.Context(), repo, "main")
 	must(t, err)
 	if d.calls != 1 || tip == base {
@@ -326,4 +331,101 @@ func TestDeferredDequeueRetainsBothAdmissions(t *testing.T) {
 	if len(notices) != 2 || !strings.Contains(notices[0], "batch b2.") || !strings.Contains(notices[1], "batch b1.") {
 		t.Fatalf("want one notice per admission, got %v", notices)
 	}
+}
+
+func TestDeferredDequeueAfterNewEntryRequest(t *testing.T) {
+	for _, entry := range []forge.CheckState{forge.Failure, forge.Pending} {
+		t.Run(string(entry), func(t *testing.T) {
+			s, w, f, _ := fixture(t, repositoryConfig+"    enter_when: [check-success = sign-off]\n")
+			pr, err := f.PullRequest(t.Context(), repo, 1)
+			must(t, err)
+			d := &lostDequeueResponse{Driver: w.Driver}
+			w.Driver = d
+			f.OnTestRef(func(sha string, _ []int) {
+				f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 99, Name: "ci", State: forge.Failure}})
+			})
+			for _, check := range []forge.CheckState{forge.Success, entry} {
+				f.SetCheckRuns(repo, pr.HeadSHA, []forge.CheckRun{{Name: "sign-off", State: check}})
+				f.AddComment(repo, 1, "writer", "@openmerge queue")
+				w.notificationPending.Store(true)
+				must(t, s.cycle(t.Context(), w))
+			}
+			want, reason := forge.Blocked, string(queue.NotEligible)
+			if entry == forge.Pending {
+				if _, held := lifecycleState(t, s, w).HeldRequest(1); !held {
+					t.Fatal("missing held request")
+				}
+				f.AddComment(repo, 1, "writer", "@openmerge dequeue")
+				w.notificationPending.Store(true)
+				must(t, s.cycle(t.Context(), w))
+				want, reason = forge.Dequeued, string(queue.Requested)
+			}
+			assertLatest := func() {
+				t.Helper()
+				if got := f.Statuses(repo, 1)[pr.HeadSHA]; got.State != want || got.Reason != reason {
+					t.Fatalf("want %s/%s, got %s/%s", want, reason, got.State, got.Reason)
+				}
+			}
+			assertLatest()
+			restarted, err := New(t.Context(), s.store, []Target{w.Target}, s.options)
+			must(t, err)
+			must(t, restarted.cycle(t.Context(), restarted.queues[0]))
+			assertLatest()
+			if d.calls != 2 {
+				t.Fatalf("pending comment attempted %d times", d.calls)
+			}
+		})
+	}
+}
+
+func TestDequeueCommentDoesNotBlamePassedCheck(t *testing.T) {
+	testSynctest(t, func(t *testing.T) {
+		s, w, f, _ := fixture(t, repositoryConfig+"      - check-success = lint\n")
+		lint := forge.CheckRun{ID: 100, Name: "lint", State: forge.Pending, URL: "https://github.test/owner/repo/actions/runs/100/job/100"}
+		f.OnTestRef(func(sha string, _ []int) {
+			f.SetCheckRuns(repo, sha, []forge.CheckRun{lint})
+		})
+		f.AddComment(repo, 1, "writer", "@openmerge queue")
+		must(t, s.cycle(t.Context(), w))
+		b := lifecycleState(t, s, w).Active
+		if len(b.LastObservedRuns) != 1 || b.LastObservedRuns[0].State != "pending" {
+			t.Fatal("missing initial pending evidence")
+		}
+		lint.State = forge.Success
+		f.SetCheckRuns(repo, b.TestedSHA, []forge.CheckRun{lint})
+		time.Sleep(2 * time.Millisecond)
+		must(t, s.cycle(t.Context(), w))
+		w.cfg.CheckTimeout = time.Nanosecond
+		time.Sleep(2 * time.Millisecond)
+		must(t, s.cycle(t.Context(), w))
+		for _, c := range f.CommentRecords(repo, 1) {
+			if strings.HasPrefix(c.Body, "Dequeued") && strings.Contains(c.Body, "timed out") && !strings.Contains(c.Body, "lint") && !strings.Contains(c.Body, lint.URL) {
+				return
+			}
+		}
+		t.Fatalf("wrong timeout notice in %v", f.Comments(repo, 1))
+	})
+}
+
+func TestSerialLedgerCompletesPendingCheck(t *testing.T) {
+	testSynctest(t, func(t *testing.T) {
+		s, w, f, _ := fixture(t, repositoryConfig)
+		pr, err := f.PullRequest(t.Context(), repo, 1)
+		must(t, err)
+		ci := forge.CheckRun{ID: 101, Name: "ci", State: forge.Pending, URL: "https://github.test/owner/repo/actions/runs/100/job/101"}
+		f.OnTestRef(func(sha string, _ []int) {
+			f.SetCheckRuns(repo, sha, []forge.CheckRun{ci})
+		})
+		f.AddComment(repo, 1, "writer", "@openmerge queue")
+		must(t, s.cycle(t.Context(), w))
+		b := lifecycleState(t, s, w).Active
+		ci.State = forge.Success
+		f.SetCheckRuns(repo, b.TestedSHA, []forge.CheckRun{ci})
+		time.Sleep(2 * time.Millisecond)
+		must(t, s.cycle(t.Context(), w))
+		got := f.Statuses(repo, 1)[pr.HeadSHA]
+		if got.State != forge.Merged || !strings.Contains(got.Summary, "ci/fake:ci#101.1=success") {
+			t.Fatalf("expected a successful job after landing, got %+v", got)
+		}
+	})
 }

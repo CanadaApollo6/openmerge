@@ -251,6 +251,7 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 				}
 				e.HeadSHA = v.HeadSHA
 			case queue.EnqueueRequested:
+				e.dequeueKey = ""
 				if e.HeadSHA == "" && !entryIn(s, n) {
 					e.Status, e.Reason = "blocked", string(queue.NotEligible)
 				}
@@ -262,8 +263,8 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 				if entryIn(before, n) && !entryIn(s, n) {
 					e.Status, e.Reason, e.LastDequeueReason = "dequeued", string(v.Reason), string(v.Reason)
 					e.dequeueKey = s.DequeueReportKey(v)
-					if body := checkDequeueNotice(v, before.BatchForPR(n), sanitizer); e.dequeueKey != "" && body != "" {
-						dequeueComments[e.dequeueKey] = body
+					if e.dequeueKey != "" {
+						dequeueComments[e.dequeueKey] = checkDequeueNotice(v, before.BatchForPR(n), sanitizer)
 					}
 					if (before.CheckRetryDetail() != "" || v.Reason == queue.ChecksTimeout && before.CheckProvenanceDetail() != "") && inBatch(before, n) {
 						e.Detail = sanitizer.Sanitize(before.DequeueDetail(n, v.Reason))

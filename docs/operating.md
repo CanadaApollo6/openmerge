@@ -414,10 +414,9 @@ branch](guides/queue-only-ci.md#filter-steps-on-a-new-queue-branch).
 A successful GitHub Actions job can satisfy `merge_when` while advisory jobs
 in the same workflow are running. This requires the GitHub App's
 `actions: read` permission. Without it, OpenMerge waits for the suite to
-finish. OpenMerge verifies the queue push, suite,
-SHA and current workflow attempt on refresh and again before landing.
-For reruns, the job must belong to the current attempt. If OpenMerge cannot
-verify that evidence, it waits for the suite to finish. A failed job with
+finish. On refresh and again before landing, OpenMerge verifies the queue
+push, suite and SHA, then matches the job to the current workflow attempt.
+If it cannot verify the match, it waits for the suite to finish. A failed job with
 `retry_failed: 1` waits for workflow completion before a retry.
 
 After a final CI failure or timeout, OpenMerge explains the dequeue on the PR

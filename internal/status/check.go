@@ -319,8 +319,9 @@ var workflowLink = regexp.MustCompile(actionsRun + `$`)
 func (q *Queue) DequeueReport(report queue.ReportStatus) (body string, superseded bool) {
 	e := q.known[report.PR]
 	key := report.Key()
-	if !q.dependencyRedacted {
-		body = q.dequeueComments[key]
+	body, pending := q.dequeueComments[key]
+	if q.dependencyRedacted {
+		body = ""
 	}
-	return body, entryIn(q.state, report.PR) || e.Status == "merged" || e.dequeueKey != "" && e.dequeueKey != key
+	return body, pending && e.dequeueKey != key
 }

@@ -299,8 +299,7 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 			delete(running, i)
 			active = false
 		}
-		needsJobAttempt := retry || active && workflows[id].GetRunAttempt() > 1
-		if !needsJobAttempt {
+		if !retry && !active {
 			continue
 		}
 		if _, seen := jobs[id]; seen {
@@ -331,10 +330,12 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 			if jobs[id].latestAttempt > int64(workflow.GetRunAttempt()) {
 				continue
 			}
-			if job != nil && !d.matchesQueueJob(job, workflow, owner+"/"+name, check.ID, candidate.state) {
+			if job == nil || !d.matchesQueueJob(job, workflow, owner+"/"+name, check.ID, candidate.state) {
 				continue
 			}
-			checks[i].State = candidate.stateForAttempt(job, workflow.GetRunAttempt())
+			if job.GetRunAttempt() == int64(workflow.GetRunAttempt()) {
+				checks[i].State = candidate.state
+			}
 		}
 		if job != nil && (retry || active && checks[i].State != forge.Pending) {
 			checks[i].Attempt = uint64(job.GetRunAttempt())
@@ -342,13 +343,6 @@ func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string
 		}
 	}
 	return nil
-}
-
-func (j pendingQueueJob) stateForAttempt(job *gh.WorkflowJob, attempt int) forge.CheckState {
-	if (job == nil && attempt == 1) || job.GetRunAttempt() == int64(attempt) {
-		return j.state
-	}
-	return forge.Pending
 }
 
 func (d *Driver) matchesQueueJob(job *gh.WorkflowJob, workflow *gh.WorkflowRun, repo string, checkID uint64, state forge.CheckState) bool {

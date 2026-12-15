@@ -9,8 +9,8 @@ this comparison.
 
 A completed job in a running Actions suite used to stay pending until every
 job finished. The GitHub driver now checks the queue push, SHA, branch,
-suite and workflow attempt. On a rerun, it also matches the check-run ID to
-the current job attempt. A pass from a previous attempt cannot authorize an
+suite and workflow attempt. It matches the check-run ID to the current job
+even on the first attempt. A pass from a previous attempt cannot authorize an
 early landing. The executor reads the checks again before landing. With
 retries enabled, failed jobs still wait for workflow completion.
 
@@ -21,8 +21,8 @@ a second batch. Raising the ceiling requires a [configuration change](../operati
 ## Local comparison
 
 The first comparison used the same test files and HTTP fixtures on an
-archive of `d7d205d` and the branch at `f4097c8`, with PostgreSQL enabled. Nine of the eleven
-tests failed on the base. All eleven passed on the branch.
+archive of `d7d205d` and the initial patch, with PostgreSQL enabled. Nine of
+the eleven tests failed on the base. All eleven passed on the branch.
 
 | Scenario | Base | Branch |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ tests failed on the base. All eleven passed on the branch.
 
 ## Review regressions
 
-Further tests exposed two ways a refresh and a later write could disagree.
+Further tests exposed cases where later evidence changed the outcome.
 
 - The workflow reported attempt 2 while the second page of jobs already
   showed attempt 3. The driver now checks all pages. Neither refresh nor
@@ -49,7 +49,11 @@ Further tests exposed two ways a refresh and a later write could disagree.
   Removing the guard in a test overlay changed a merged PR back to dequeued
   after restart. With the guard, the earlier comment retried once and the
   merged check stayed green. A separate refusal test showed that another PR
-  can land while the comment waits.
+  can land while the comment waits. A newer queue request owns the status
+  even if it never passes entry checks.
+- A linked job passed while another required check never appeared. The
+  queue now records the success so the timeout notice omits the passed job.
+  A successful landing also replaces the pending result in the CI run ledger.
 
 The GitHub tests use an HTTP fixture. The worker tests use the fake forge
 and a real database. They measure state changes. Production latency and
@@ -57,7 +61,8 @@ runner savings remain unmeasured. The required simulator exits and efficiency la
 without changing their expected results.
 
 Serial queues without retries can now record `BatchRunsObserved` for a
-final failure or a pending check with an execution link. The event supplies diagnostic evidence only. Pending
+final failure or a pending check with an execution link, and update it as
+the job completes. The event supplies diagnostic evidence only. Pending
 `MarkLanded` actions can carry an optional `batch_id`. The existing v1
 fixture without this field still round-trips. The closure key still pins
 the PR, original head and landed SHA. Check for pending actions before

@@ -116,10 +116,18 @@ func (x *Executor) observeBatchRuns(checks []forge.CheckRun, batchID, sha string
 	switch {
 	case x.Speculative:
 		runs = x.historicalRuns(checks, batchID)
-	case !success && x.ChecksRetryFailed == 0 && x.RetryFailure != nil:
+	case x.ChecksRetryFailed == 0 && x.RetryFailure != nil:
+		if success && len(x.PreviousObservedRuns) == 0 {
+			return nil
+		}
 		runs = slices.DeleteFunc(x.retryRuns(checks, batchID), func(r queue.CheckRun) bool {
-			return r.ID == 0 || r.Source == "" || r.RetryIgnored || r.State == "success" ||
-				r.State == "pending" && r.URL == "" && r.WorkflowRunURL == ""
+			if r.ID == 0 || r.Source == "" || r.RetryIgnored {
+				return true
+			}
+			if len(x.PreviousObservedRuns) != 0 {
+				return false
+			}
+			return r.State == "success" || r.State == "pending" && r.URL == "" && r.WorkflowRunURL == ""
 		})
 	}
 	if len(runs) == 0 || slices.Equal(runs, x.PreviousObservedRuns) {
