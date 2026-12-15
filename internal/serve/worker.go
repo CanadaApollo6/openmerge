@@ -196,6 +196,7 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 	x.CheckTimeout = cfg.CheckTimeout
 	x.ReferencesCheck = w.cfg.MergeWhen.ReferencesCheck
 	if batch != nil {
+		x.RequiredChecks = w.cfg.MergeWhen.RequiredChecks()
 		x.StartedTestingAt = batch.StartedTestingAt
 		x.CheckRetry = batch.CheckRetry
 		x.PreviousObservedRuns = batch.LastObservedRuns

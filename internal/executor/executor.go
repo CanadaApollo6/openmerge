@@ -679,7 +679,7 @@ func (x *Executor) retryRuns(checks []forge.CheckRun, batchID string) []queue.Ch
 	runs := make([]queue.CheckRun, 0, len(keys))
 	for _, key := range keys {
 		check := latest[key]
-		ignored := false
+		ignored := check.State == forge.Pending && !slices.Contains(x.RequiredChecks, check.Name)
 		if check.State != forge.Success && check.State != forge.Pending {
 			if x.RetryFailure != nil {
 				ignored = !x.RetryFailure(observed, check.Name)

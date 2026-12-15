@@ -429,3 +429,76 @@ func TestSerialLedgerCompletesPendingCheck(t *testing.T) {
 		}
 	})
 }
+
+const alternativeChecks = `      - or:
+          - check-success = a-lint
+          - check-success = fallback
+`
+
+func TestDequeueTimeoutOmitsSatisfiedAlternative(t *testing.T) {
+	const job = "https://github.test/owner/repo/actions/runs/100/job/"
+	for _, tt := range []struct {
+		name               string
+		retry              int
+		required, fallback forge.CheckState
+		want               string
+	}{
+		{"serial", 0, forge.Pending, forge.Success, "`ci` timed out. " + job + "102"},
+		{"retry", 1, forge.Pending, forge.Success, "`ci` timed out. " + job + "102"},
+		{"either alternative can pass", 0, forge.Success, forge.Pending, "Required checks timed out."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testSynctest(t, func(t *testing.T) {
+				cfg := repositoryConfig + alternativeChecks + fmt.Sprintf("    check_timeout: 1s\n    checks: {retry_failed: %d}\n", tt.retry)
+				s, w, f, _ := fixture(t, cfg)
+				f.OnTestRef(func(sha string, _ []int) {
+					f.SetCheckRuns(repo, sha, []forge.CheckRun{
+						{ID: 100, Name: "a-lint", State: forge.Pending, URL: job + "100"},
+						{ID: 101, Name: "fallback", State: tt.fallback, URL: job + "101"},
+						{ID: 102, Name: "ci", State: tt.required, URL: job + "102"},
+					})
+				})
+				f.AddComment(repo, 1, "writer", "@openmerge queue")
+				must(t, s.cycle(t.Context(), w))
+				time.Sleep(2 * time.Second)
+				must(t, s.cycle(t.Context(), w))
+				for _, c := range f.CommentRecords(repo, 1) {
+					if strings.HasPrefix(c.Body, "Dequeued from batch b1. "+tt.want+"\n") {
+						return
+					}
+				}
+				t.Fatalf("wrong blocking job in %v", f.Comments(repo, 1))
+			})
+		})
+	}
+}
+
+func TestSerialLedgerUpdatesSatisfiedAlternative(t *testing.T) {
+	testSynctest(t, func(t *testing.T) {
+		s, w, f, _ := fixture(t, repositoryConfig+alternativeChecks)
+		pr, err := f.PullRequest(t.Context(), repo, 1)
+		must(t, err)
+		lint := forge.CheckRun{ID: 101, Name: "a-lint", State: forge.Pending, URL: "https://github.test/owner/repo/actions/runs/100/job/101"}
+		f.OnTestRef(func(sha string, _ []int) {
+			f.SetCheckRuns(repo, sha, []forge.CheckRun{lint})
+		})
+		f.AddComment(repo, 1, "writer", "@openmerge queue")
+		must(t, s.cycle(t.Context(), w))
+		b := lifecycleState(t, s, w).Active
+		if len(b.LastObservedRuns) != 1 || b.LastObservedRuns[0].Name != lint.Name {
+			t.Fatal("missing initial job observation")
+		}
+		lint.State = forge.Failure
+		f.SetCheckRuns(repo, b.TestedSHA, []forge.CheckRun{
+			lint,
+			{ID: 102, Name: "ci", State: forge.Success},
+			{ID: 103, Name: "fallback", State: forge.Success},
+		})
+		time.Sleep(2 * time.Millisecond)
+		must(t, s.cycle(t.Context(), w))
+		got := f.Statuses(repo, 1)[pr.HeadSHA]
+		if got.State != forge.Merged || !strings.Contains(got.Summary, "a-lint/fake:ci#101.1=failure") {
+			t.Fatalf("expected completed job on merged PR, got %+v", got)
+		}
+	})
+}
