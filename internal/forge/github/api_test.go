@@ -375,6 +375,12 @@ func (f *apiFixture) handle(w http.ResponseWriter, r *http.Request) {
 		for _, suite := range suites {
 			o := f.object("check_suite")
 			o["id"], o["status"], o["head_sha"], o["head_branch"] = suite.GetID(), suite.GetStatus(), parts[1], suite.HeadBranch
+			if suite.HeadSHA != nil {
+				o["head_sha"] = suite.GetHeadSHA()
+			}
+			if suite.App != nil {
+				o["app"].(map[string]any)["id"] = suite.GetApp().GetID()
+			}
 			list = append(list, o)
 		}
 		f.json(w, map[string]any{"total_count": len(list), "check_suites": paginate(f, r, w, list)})

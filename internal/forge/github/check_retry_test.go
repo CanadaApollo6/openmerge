@@ -34,7 +34,7 @@ func newRerunAPI(t *testing.T, ids ...uint64) *rerunAPI {
 		f.runs[a.sha] = append(f.runs[a.sha], &gh.CheckRun{ID: new(int64(id + 1)), Name: new(fmt.Sprintf("ci-%d", id)), HeadSHA: &a.sha, DetailsURL: new(fmt.Sprintf("https://github.test/acme/project/actions/runs/%d/job/%d", id, id+1)), Status: new("completed"), Conclusion: new("failure"), App: &gh.App{ID: new(githubActionsAppID)}, CheckSuite: &gh.CheckSuite{ID: new(int64(9))}})
 		a.workflows[id] = &gh.WorkflowRun{ID: new(int64(id)), HeadSHA: &a.sha, HeadBranch: &a.ref, Status: new("completed"), RunAttempt: new(1)}
 	}
-	f.suites[a.sha] = []*gh.CheckSuite{{ID: new(int64(9)), Status: new("completed"), HeadBranch: &a.ref}}
+	f.suites[a.sha] = []*gh.CheckSuite{{ID: new(int64(9)), Status: new("completed"), HeadBranch: &a.ref, App: &gh.App{ID: new(githubActionsAppID)}}}
 	f.override = func(w http.ResponseWriter, r *http.Request) bool {
 		prefix := "/api/v3/repos/acme/project/actions/runs/"
 		if !strings.HasPrefix(r.URL.Path, prefix) {

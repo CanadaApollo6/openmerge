@@ -165,7 +165,11 @@ func deriveWaitingReason(q *Queue, e Entry, position bool) WaitingReason {
 	case "max_wait":
 		text += " (batch fill timer)"
 	case "window-full":
-		text += " (speculative window full)"
+		if q.maxDepth == 1 {
+			text += " (one batch at a time because speculation.max_depth is 1)"
+		} else {
+			text += " (speculative window full)"
+		}
 	case "bisection":
 		text += " (isolating failed changes)"
 	case "predecessor-checks":

@@ -28,9 +28,9 @@ type closingDriver struct {
 	calls int
 }
 
-func (d *closingDriver) MarkLanded(ctx context.Context, repo forge.RepoRef, pr int, sha string) error {
+func (d *closingDriver) MarkLanded(ctx context.Context, repo forge.RepoRef, pr int, receipt forge.LandingReceipt) error {
 	d.calls++
-	return d.Driver.MarkLanded(ctx, repo, pr, sha)
+	return d.Driver.MarkLanded(ctx, repo, pr, receipt)
 }
 
 func TestLandingVerification(t *testing.T) {

@@ -111,11 +111,16 @@ func (x *Executor) observeRetiredChecks(ctx context.Context, a queue.ObserveReti
 	return emit(queue.ActionCompleted{Key: key})
 }
 
-func (x *Executor) observeBatchRuns(checks []forge.CheckRun, batchID, sha string, emit func(queue.Event) error) error {
-	if !x.Speculative {
-		return nil
+func (x *Executor) observeBatchRuns(checks []forge.CheckRun, batchID, sha string, failed bool, emit func(queue.Event) error) error {
+	var runs []queue.CheckRun
+	switch {
+	case x.Speculative:
+		runs = x.historicalRuns(checks, batchID)
+	case failed && x.ChecksRetryFailed == 0 && x.RetryFailure != nil:
+		runs = slices.DeleteFunc(x.retryRuns(checks, batchID), func(r queue.CheckRun) bool {
+			return r.ID == 0 || r.Source == "" || r.RetryIgnored || r.State == "success" || r.State == "pending"
+		})
 	}
-	runs := x.historicalRuns(checks, batchID)
 	if len(runs) == 0 || slices.Equal(runs, x.PreviousObservedRuns) {
 		return nil
 	}

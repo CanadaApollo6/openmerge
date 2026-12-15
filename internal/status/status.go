@@ -52,6 +52,7 @@ type Queue struct {
 	LastWindowFailure  *queue.WindowFailure       `json:"last_window_failure,omitempty"`
 	Window             int                        `json:"window,omitempty"`
 	BatchSize          int                        `json:"batch_size,omitempty"`
+	maxDepth           int
 	dependencyRedacted bool
 	dependencies       map[int]store.DependencyStatus
 	hasAuthorityPin    bool
@@ -119,6 +120,7 @@ type BatchPR struct {
 // Entry uses position zero for PRs outside the queue; admission is the latest
 // successful admission, retained on a terminal PR detail response.
 type Entry struct {
+	dequeue           *dequeueNotice
 	dependencyWaiting bool
 	Dependency        *WaitingReason `json:"dependency,omitempty"`
 	WaitingReason     WaitingReason  `json:"waiting_reason"`
@@ -254,6 +256,7 @@ func Project(j store.Journal, pr, limit int, sanitizer *diagnostic.Sanitizer) (Q
 			case queue.Dequeued:
 				if entryIn(before, n) && !entryIn(s, n) {
 					e.Status, e.Reason, e.LastDequeueReason = "dequeued", string(v.Reason), string(v.Reason)
+					e.dequeue = checkDequeueNotice(v, before.BatchForPR(n), sanitizer)
 					if (before.CheckRetryDetail() != "" || v.Reason == queue.ChecksTimeout && before.CheckProvenanceDetail() != "") && inBatch(before, n) {
 						e.Detail = sanitizer.Sanitize(before.DequeueDetail(n, v.Reason))
 					}

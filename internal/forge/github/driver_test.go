@@ -170,6 +170,38 @@ func TestReportStatusRedactsReasonAndSummary(t *testing.T) {
 	}
 }
 
+func TestReportStatusRequeueOnSameHead(t *testing.T) {
+	f := newAPI(t)
+	sha := f.prs[1].GetHead().GetSHA()
+	report := func(state forge.StatusState) {
+		t.Helper()
+		must(t, f.driver.ReportStatus(t.Context(), testRepo, 1, sha, forge.Status{State: state}))
+	}
+	report(forge.Testing)
+	report(forge.Dequeued)
+	cancelled := f.runs[sha][0]
+	// An older open run must not be reused past a newer cancellation.
+	older := *cancelled
+	older.ID, older.Status, older.Conclusion = new(int64(1)), new("in_progress"), nil
+	f.runs[sha] = append(f.runs[sha], &older)
+	report(forge.Queued)
+	report(forge.Testing)
+	report(forge.Testing)
+	if len(f.runs[sha]) != 3 {
+		t.Fatalf("requeue should create exactly one new run, got %d runs", len(f.runs[sha]))
+	}
+	current := f.runs[sha][2]
+	if current.GetExternalID() != "openmerge/pr/1" || current.GetStatus() != "in_progress" || current.GetConclusion() != "" || current.GetOutput().GetTitle() != string(forge.Testing) {
+		t.Fatalf("wrong requeue status: %+v", current)
+	}
+	report(forge.Merged)
+	report(forge.Merged)
+	if len(f.runs[sha]) != 3 || current.GetStatus() != "completed" || current.GetConclusion() != "success" ||
+		cancelled.GetStatus() != "completed" || cancelled.GetConclusion() != "cancelled" || older.GetStatus() != "in_progress" {
+		t.Fatalf("completion changed the wrong run: %+v", f.runs[sha])
+	}
+}
+
 func TestStatusMappingsAndConcurrentWrites(t *testing.T) {
 	f := newAPI(t)
 	sha := f.prs[1].GetHead().GetSHA()
@@ -177,12 +209,22 @@ func TestStatusMappingsAndConcurrentWrites(t *testing.T) {
 	for _, tc := range []struct {
 		state              forge.StatusState
 		status, conclusion string
-	}{{forge.Queued, "in_progress", ""}, {forge.Testing, "in_progress", ""}, {forge.Landing, "in_progress", ""}, {forge.Merged, "completed", "success"}, {forge.Dequeued, "completed", "cancelled"}, {forge.Blocked, "completed", "failure"}, {forge.Paused, "completed", "action_required"}, {forge.Queued, "in_progress", ""}} {
+		runs               int
+	}{
+		{forge.Queued, "in_progress", "", 1},
+		{forge.Testing, "in_progress", "", 1},
+		{forge.Landing, "in_progress", "", 1},
+		{forge.Merged, "completed", "success", 1},
+		{forge.Dequeued, "completed", "cancelled", 1},
+		{forge.Blocked, "completed", "failure", 1},
+		{forge.Paused, "completed", "action_required", 1},
+		{forge.Queued, "in_progress", "", 2},
+	} {
 		must(t, f.driver.ReportStatus(ctx, testRepo, 1, sha, forge.Status{State: tc.state, Reason: "why", Summary: "human summary"}))
-		if len(f.runs[sha]) != 1 {
-			t.Fatal("duplicate check runs")
+		if len(f.runs[sha]) != tc.runs {
+			t.Fatalf("state %s got %d check runs, want %d", tc.state, len(f.runs[sha]), tc.runs)
 		}
-		run := f.runs[sha][0]
+		run := f.runs[sha][tc.runs-1]
 		if run.GetStatus() != tc.status || run.GetConclusion() != tc.conclusion || run.GetOutput().GetSummary() != "human summary" || !strings.Contains(run.GetOutput().GetTitle(), "why") {
 			t.Fatalf("state %s mapped to %+v", tc.state, run)
 		}

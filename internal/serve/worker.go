@@ -172,20 +172,13 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 	x.Speculative = cfg.MaxDepth() > 1
 	x.ChecksRetryFailed = cfg.RetryLimit()
 	x.CheckTimeout = cfg.CheckTimeout
+	x.ReferencesCheck = w.cfg.MergeWhen.ReferencesCheck
 	if batch != nil {
 		x.StartedTestingAt = batch.StartedTestingAt
 		x.CheckRetry = batch.CheckRetry
 		x.PreviousObservedRuns = batch.LastObservedRuns
-	}
-	if batch != nil {
 		x.PreviousUnboundChecks = state.BatchUnboundChecks(batch.ID)
-	}
-	x.ReferencesCheck = w.cfg.MergeWhen.ReferencesCheck
-	if cfg.RetryLimit() == 1 {
 		x.RetryFailure = func(checks []forge.CheckRun, name string) bool {
-			if batch == nil {
-				return false
-			}
 			prs := make([]forge.PullRequest, 0, len(batch.PRs))
 			for _, pin := range batch.PRs {
 				prs = append(prs, w.prs[pin.PR])
@@ -318,6 +311,13 @@ func (s *Server) execute(ctx context.Context, w *worker, claim store.ClaimedActi
 		// Capture the exact successful action output so later authority changes
 		// can refresh its paragraph without reconstructing a terminal result.
 		if report, ok := executionAction.(queue.ReportStatus); ok {
+			if w.ledgerCache != nil {
+				if body := w.ledgerCache.projection.DequeueComment(report); body != "" {
+					if err := w.Driver.Comment(actionCtx, w.repo(), report.PR, report.Key()+"/"+report.HeadSHA, body); err != nil {
+						return err
+					}
+				}
+			}
 			data, err := json.Marshal(struct {
 				Head   string
 				Status forge.Status
@@ -552,11 +552,11 @@ func (s *Server) report(ctx context.Context, w *worker) error {
 				status.Summary += fmt.Sprintf("; %d batches ahead", ahead)
 			}
 			provisional := batch.ProvisionalFailure
-			if retry := batch.CheckRetry; retry != nil {
-				status.Summary += "; " + checkRetryStatus(retry)
-				if provisional == "" && !retry.Confirmed && retry.RerunState == "failed" {
-					provisional = queue.ChecksFailed
-				}
+			if detail := checkRetryStatus(batch.CheckRetry); detail != "" {
+				status.Summary += "; " + detail
+			}
+			if retry := batch.CheckRetry; provisional == "" && retry != nil && !retry.Confirmed && retry.RerunState == "failed" {
+				provisional = queue.ChecksFailed
 			}
 			if provisional != "" {
 				status.Summary += "; provisional failure: " + string(provisional)
@@ -667,13 +667,10 @@ func (s *Server) report(ctx context.Context, w *worker) error {
 }
 
 func checkRetryStatus(retry *queue.CheckRetryState) string {
-	if retry == nil {
+	if retry == nil || retry.RerunState == "" || retry.RerunState == "failed" && !retry.Requested {
 		return ""
 	}
 	state := retry.RerunState
-	if state == "" {
-		state = "observed"
-	}
 	if state == "requested" && retry.Dispatched {
 		state = "running"
 	}

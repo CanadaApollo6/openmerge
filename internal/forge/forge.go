@@ -221,9 +221,9 @@ type Driver interface {
 	// DeleteRef succeeds even when ref is already missing.
 	DeleteRef(ctx context.Context, repo RepoRef, ref string) error
 	ReportStatus(ctx context.Context, repo RepoRef, pr int, headSHA string, s Status) error
-	// MarkLanded idempotently closes a PR with a link to landedSHA, or uses a
+	// MarkLanded idempotently closes a PR with a link to the landed commit, or uses a
 	// native mark-merged operation. It must not synthesize another git merge.
-	MarkLanded(ctx context.Context, repo RepoRef, pr int, landedSHA string) error
+	MarkLanded(ctx context.Context, repo RepoRef, pr int, receipt LandingReceipt) error
 	// Comment embeds key in a hidden marker and skips an existing keyed comment
 	// only when that comment was authored by this driver's own identity.
 	Comment(ctx context.Context, repo RepoRef, pr int, key, body string) error

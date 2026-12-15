@@ -81,7 +81,7 @@ func plan(cfg Config, s State, now time.Time) []Action {
 			}
 			if cleanup, ok := effect.(DeleteHeadBranch); ok && slices.ContainsFunc(s.effects, func(pending Action) bool {
 				mark, ok := pending.(MarkLanded)
-				return ok && mark == MarkLanded(cleanup)
+				return ok && mark.PR == cleanup.PR && mark.HeadSHA == cleanup.HeadSHA && mark.LandedSHA == cleanup.LandedSHA
 			}) {
 				continue
 			}

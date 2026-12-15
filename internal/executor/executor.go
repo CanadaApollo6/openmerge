@@ -240,7 +240,7 @@ func (x *Executor) Execute(ctx context.Context, action queue.Action, emit func(q
 			terminal, success, ambiguity = x.checkResult(checks, a.BatchID)
 		}
 		if x.retryObservationAllowed(ambiguity) {
-			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, emit); err != nil {
+			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, terminal && !success, emit); err != nil {
 				return err
 			}
 		}
@@ -325,7 +325,7 @@ func (x *Executor) Execute(ctx context.Context, action queue.Action, emit func(q
 			terminal, success, ambiguity = x.checkResult(checks, a.BatchID)
 		}
 		if x.retryObservationAllowed(ambiguity) {
-			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, emit); err != nil {
+			if err := x.observeBatchRuns(checks, a.BatchID, a.TestedSHA, terminal && !success, emit); err != nil {
 				return err
 			}
 		}
@@ -452,7 +452,7 @@ func (x *Executor) Execute(ctx context.Context, action queue.Action, emit func(q
 		if err := x.verifyLanding(ctx, a.LandedSHA, ""); err != nil {
 			return err
 		}
-		if err := x.Driver.MarkLanded(ctx, x.Repo, a.PR, a.LandedSHA); err != nil {
+		if err := x.Driver.MarkLanded(ctx, x.Repo, a.PR, forge.LandingReceipt{SHA: a.LandedSHA, Base: x.Base, BatchID: a.BatchID}); err != nil {
 			return err
 		}
 		return emit(queue.ActionCompleted{Key: a.Key()})
@@ -621,7 +621,7 @@ func (x *Executor) checkResultOutcomeWith(checks []forge.CheckRun, batchID strin
 func (x *Executor) policyChecks(checks []forge.CheckRun, batchID string) []forge.CheckRun {
 	checks = x.filteredChecks(checks, batchID)
 	if x.ChecksRetryFailed == 1 {
-		checks = x.newestRetryChecks(checks)
+		checks = newestChecks(checks)
 	}
 	return checks
 }
@@ -662,14 +662,10 @@ func (x *Executor) originalCheckDeadline() time.Time {
 // provenance filtering. Keeping only required names prevents unrelated failed
 // checks from consuming the bounded retry budget.
 func (x *Executor) retryRuns(checks []forge.CheckRun, batchID string) []queue.CheckRun {
-	return x.observedRuns(checks, batchID, true)
-}
-
-func (x *Executor) observedRuns(checks []forge.CheckRun, batchID string, relevantOnly bool) []queue.CheckRun {
-	observed := x.newestRetryChecks(x.filteredChecks(checks, batchID))
+	observed := newestChecks(x.filteredChecks(checks, batchID))
 	latest := make(map[string]forge.CheckRun)
 	for _, check := range observed {
-		if relevantOnly && !x.relevantCheck(check.Name) {
+		if !x.relevantCheck(check.Name) {
 			continue
 		}
 		key := check.Name + "\x00" + check.Source
@@ -696,10 +692,7 @@ func (x *Executor) observedRuns(checks []forge.CheckRun, batchID string, relevan
 	return runs
 }
 
-func (x *Executor) newestRetryChecks(checks []forge.CheckRun) []forge.CheckRun {
-	if x.ChecksRetryFailed != 1 {
-		return checks
-	}
+func newestChecks(checks []forge.CheckRun) []forge.CheckRun {
 	selected := make(map[string]int, len(checks))
 	for i, check := range checks {
 		key := check.Name + "\x00" + check.Source

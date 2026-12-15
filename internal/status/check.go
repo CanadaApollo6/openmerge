@@ -3,6 +3,7 @@ package status
 import (
 	"fmt"
 	"html"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -237,4 +238,62 @@ func WaitingCheckText(q *Queue, e Entry, sanitizer *diagnostic.Sanitizer) string
 	r := deriveWaitingReason(q, e, false)
 	clean, _ := sanitizer.SanitizeTextRedacted(waitingText(r))
 	return checkText(clean, 1200)
+}
+
+type dequeueNotice struct {
+	admission uint64
+	body      string
+}
+
+func checkDequeueNotice(event queue.Dequeued, batch *queue.Batch, sanitizer *diagnostic.Sanitizer) *dequeueNotice {
+	if event.Reason != queue.ChecksFailed && event.Reason != queue.ChecksTimeout {
+		return nil
+	}
+	text := "Dequeued"
+	if batch != nil {
+		text += " from batch " + batch.ID
+	}
+	cause := "Required checks failed."
+	if event.Reason == queue.ChecksTimeout {
+		cause = "Required checks timed out."
+	} else if batch != nil {
+		runs := batch.LastObservedRuns
+		if retry := batch.CheckRetry; retry != nil {
+			runs = retry.ObservedRuns
+			if retry.OutcomeUnknown {
+				runs = nil
+				cause = "OpenMerge lost Actions access and could not verify the retry."
+			}
+		}
+		for _, run := range runs {
+			if run.RetryIgnored || run.State == "success" || run.State == "pending" {
+				continue
+			}
+			name := strings.ReplaceAll(sanitizer.Sanitize(run.Name), "`", "'")
+			result := "failed"
+			switch run.State {
+			case "cancelled", "skipped":
+				result = "was " + run.State
+			case "neutral":
+				result = "finished neutral"
+			}
+			cause = fmt.Sprintf("`%s` %s.", name, result)
+			if target := sanitizer.Sanitize(run.URL); jobLink.MatchString(target) {
+				cause += " " + target
+			}
+			break
+		}
+	}
+	return &dequeueNotice{admission: event.AdmissionID, body: text + ". " + cause}
+}
+
+var jobLink = regexp.MustCompile(`^https://[a-zA-Z0-9.:-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?/job/[0-9]+$`)
+
+// DequeueComment matches the committed outcome to the reporting action that retries it.
+func (q *Queue) DequeueComment(report queue.ReportStatus) string {
+	e := q.known[report.PR]
+	if report.Status != "dequeued" || e.dequeue == nil || e.dequeue.admission != report.AdmissionID() || q.dependencyRedacted {
+		return ""
+	}
+	return e.dequeue.body
 }

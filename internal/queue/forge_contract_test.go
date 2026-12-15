@@ -86,7 +86,7 @@ func TestMarkLandedEffectsArePinnedAndAcknowledged(t *testing.T) {
 				}
 				return
 			}
-			want := []MarkLanded{{PR: 1, HeadSHA: "head1", LandedSHA: "tested"}, {PR: 2, HeadSHA: "head2", LandedSHA: "tested"}}
+			want := []MarkLanded{{PR: 1, HeadSHA: "head1", LandedSHA: "tested", BatchID: "b1"}, {PR: 2, HeadSHA: "head2", LandedSHA: "tested", BatchID: "b1"}}
 			if !reflect.DeepEqual(closing, want) {
 				t.Fatalf("closing effects: %+v", closing)
 			}
@@ -94,6 +94,14 @@ func TestMarkLandedEffectsArePinnedAndAcknowledged(t *testing.T) {
 				t.Fatal("pending effects changed across plans")
 			}
 			for _, effect := range closing {
+				_, payload, err := EncodeAction(effect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decoded, err := DecodeAction(payload)
+				if err != nil || decoded != effect {
+					t.Fatalf("lost closure metadata: %+v, %v", decoded, err)
+				}
 				s = applySerial(s, ActionCompleted{Key: effect.Key()})
 			}
 			if len(actionsOf[MarkLanded](Plan(testConfig, s, epoch))) != 0 {

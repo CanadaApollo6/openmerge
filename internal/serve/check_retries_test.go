@@ -1,7 +1,10 @@
 package serve
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -49,7 +52,7 @@ func TestChainSummaryRootAndMixedWorkerFailure(t *testing.T) {
 		}, "")
 		must(t, err)
 		must(t, s.report(t.Context(), w))
-		assertSummary("Batch b1; chain position 1; 0 batches ahead; check retry failed; provisional failure: checks-failed")
+		assertSummary("Batch b1; chain position 1; 0 batches ahead; provisional failure: checks-failed")
 		for _, summary := range f.Statuses(repo, 1) {
 			for _, want := range []string{"CI run ledger:", "ci/app:ci#1.1=failure"} {
 				if !strings.Contains(summary.Summary, want) {
@@ -100,6 +103,101 @@ func TestCheckDequeueCommentsIdentifyTheFailedAdmission(t *testing.T) {
 				if !strings.Contains(body, fmt.Sprintf("batch b%d", i)) || !strings.Contains(body, "ci") || strings.Contains(body, "advisory") || !strings.Contains(body, job) {
 					t.Fatalf("wrong failure evidence: %s", body)
 				}
+			}
+		})
+	}
+}
+
+type lostDequeueResponse struct {
+	forge.Driver
+	calls int
+}
+
+func (d *lostDequeueResponse) Comment(ctx context.Context, r forge.RepoRef, pr int, key, body string) error {
+	if err := d.Driver.Comment(ctx, r, pr, key, body); err != nil {
+		return err
+	}
+	if strings.HasPrefix(body, "Dequeued") {
+		d.calls++
+		if d.calls == 1 {
+			return io.ErrUnexpectedEOF
+		}
+	}
+	return nil
+}
+
+func TestDequeueCommentRetriesAfterLostResponse(t *testing.T) {
+	s, w, f, _ := fixture(t, repositoryConfig)
+	d := &lostDequeueResponse{Driver: w.Driver}
+	w.Driver = d
+	f.OnTestRef(func(sha string, _ []int) {
+		f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 99, Name: "ci", State: forge.Failure}})
+	})
+	f.AddComment(repo, 1, "writer", "@openmerge queue")
+	if err := s.cycle(t.Context(), w); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("missing lost acknowledgement: %v", err)
+	}
+	s, err := New(t.Context(), s.store, []Target{w.Target}, s.options)
+	must(t, err)
+	must(t, s.cycle(t.Context(), s.queues[0]))
+	notices := 0
+	for _, c := range f.CommentRecords(repo, 1) {
+		if strings.HasPrefix(c.Body, "Dequeued") {
+			notices++
+		}
+	}
+	if d.calls != 2 || notices != 1 {
+		t.Fatalf("%d attempts produced %d notices", d.calls, notices)
+	}
+}
+
+func TestDequeueCommentWaitsForRetryResult(t *testing.T) {
+	for _, outcome := range []forge.CheckState{forge.Failure, forge.Success} {
+		t.Run(string(outcome), func(t *testing.T) {
+			s, w, f, _ := fixture(t, repositoryConfig+"    speculation: {max_depth: 2}\n")
+			w.Driver = f
+			f.OnTestRef(func(sha string, _ []int) {
+				f.SetCheckRuns(repo, sha, []forge.CheckRun{{ID: 20, Name: "ci", State: forge.Failure, URL: "https://github.test/owner/repo/actions/runs/1/job/20"}})
+			})
+			f.AddComment(repo, 1, "writer", "@openmerge queue")
+			must(t, s.cycle(t.Context(), w))
+			state, _, err := s.store.Load(t.Context(), w.id)
+			must(t, err)
+			if state.Active == nil {
+				t.Fatal("failure should be provisional")
+			}
+			sha := state.Active.TestedSHA
+			runs, err := f.CheckRuns(t.Context(), repo, sha)
+			must(t, err)
+			if len(runs) != 2 || runs[1].Attempt != 2 || runs[1].State != forge.Pending {
+				t.Fatalf("no rerun: %+v", runs)
+			}
+			for _, c := range f.CommentRecords(repo, 1) {
+				if strings.HasPrefix(c.Body, "Dequeued") {
+					t.Fatal("premature notice")
+				}
+			}
+			runs[1].State = outcome
+			runs[1].URL = "https://github.test/owner/repo/actions/runs/1/job/21"
+			f.SetCheckRuns(repo, sha, runs)
+			must(t, s.cycle(t.Context(), w))
+			final, _, err := s.store.Load(t.Context(), w.id)
+			must(t, err)
+			if len(final.Entries) != 0 {
+				t.Fatalf("unsettled rerun: %+v", final.Active)
+			}
+			var notices []string
+			for _, c := range f.CommentRecords(repo, 1) {
+				if strings.HasPrefix(c.Body, "Dequeued") {
+					notices = append(notices, c.Body)
+				}
+			}
+			if outcome == forge.Failure {
+				if len(notices) != 1 || !strings.Contains(notices[0], runs[1].URL) || strings.Contains(notices[0], runs[0].URL) {
+					t.Fatalf("wrong attempt in notices: %v", notices)
+				}
+			} else if len(notices) != 0 || final.BaseSHA != sha {
+				t.Fatalf("recovered flake: notices %v, landed %s, expected %s", notices, final.BaseSHA, sha)
 			}
 		})
 	}

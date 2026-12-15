@@ -263,71 +263,126 @@ func isUnsupportedRerunError(err error) bool {
 // CheckRunsForRetry joins each check ID to its actual Actions job attempt,
 // including passing and optional checks retained in speculative run history.
 // A workflow's current run_attempt must never be assigned to retained old jobs.
-// Legacy/default-off CheckRuns performs no additional Actions API reads.
-func (d *Driver) CheckRunsForRetry(ctx context.Context, repo forge.RepoRef, sha string, workflows []uint64) ([]forge.CheckRun, error) {
-	checks, err := d.CheckRuns(ctx, repo, sha)
-	if err != nil {
-		return nil, err
-	}
-	owner, name, err := splitRepo(repo)
-	if err != nil {
-		return nil, err
-	}
-	needed := make(map[uint64]bool)
-	for _, id := range workflows {
-		needed[id] = true
-	}
-	for _, check := range checks {
-		if check.WorkflowRunID > 0 {
-			needed[check.WorkflowRunID] = true
-		}
-	}
-	attempts := make(map[uint64]map[uint64]uint64)
-	for _, check := range checks {
+func (d *Driver) CheckRunsForRetry(ctx context.Context, repo forge.RepoRef, sha string, _ []uint64) ([]forge.CheckRun, error) {
+	return d.observeChecks(ctx, repo, sha, true)
+}
+
+// A terminal check on a running queue suite stays pending until the workflow
+// and, on reruns, the job identify it as part of the current attempt.
+type runningSuiteJob struct {
+	suiteID int64
+	state   forge.CheckState
+}
+
+func (j runningSuiteJob) matches(check forge.CheckRun, workflow *gh.WorkflowRun, sha string) bool {
+	return workflow.GetID() == int64(check.WorkflowRunID) && workflow.GetCheckSuiteID() == j.suiteID &&
+		workflow.GetHeadSHA() == sha && workflow.GetHeadBranch() == check.HeadBranch &&
+		workflow.GetEvent() == "push" && workflow.GetStatus() == "in_progress" && workflow.GetRunAttempt() > 0 &&
+		(check.AttemptInferred || check.Attempt == uint64(workflow.GetRunAttempt()))
+}
+
+func (d *Driver) resolveJobAttempts(ctx context.Context, owner, name, sha string, checks []forge.CheckRun, running map[int]runningSuiteJob, retry bool) error {
+	workflows := make(map[uint64]*gh.WorkflowRun)
+	jobs := make(map[uint64]map[uint64]*gh.WorkflowJob)
+	for i, check := range checks {
 		id := check.WorkflowRunID
-		if id == 0 || !needed[id] || attempts[id] != nil {
+		if id == 0 {
 			continue
 		}
-		attempts[id] = make(map[uint64]uint64)
-		for page := 1; page != 0; {
-			jobs, res, err := d.client.Actions.ListWorkflowJobs(ctx, owner, name, int64(id), &gh.ListWorkflowJobsOptions{Filter: "all", ListOptions: gh.ListOptions{Page: page, PerPage: 100}})
-			if err != nil {
-				if isUnsupportedRerunError(err) {
-					// Return the untouched plain observation: no partial job enrichment.
-					for i := range checks {
-						if checks[i].Source == "app:15368" {
-							checks[i].RetryPermissionDenied = true
-							checks[i].RetryUnsupported = "Actions permission not granted; failed-check reruns unavailable"
-						}
-					}
-					return checks, nil
-				}
-				return nil, safeError(err)
+		candidate, active := running[i]
+		if _, seen := workflows[id]; active && !seen {
+			workflow, _, err := d.client.Actions.GetWorkflowRunByID(ctx, owner, name, int64(id))
+			if err != nil && !actionsReadUnavailable(err) {
+				return safeError(err)
 			}
-			for _, job := range jobs.Jobs {
-				u, err := url.Parse(job.GetCheckRunURL())
-				if err != nil {
-					continue
-				}
-				parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-				if len(parts) < 2 || parts[len(parts)-2] != "check-runs" {
-					continue
-				}
-				checkID, err := strconv.ParseUint(parts[len(parts)-1], 10, 64)
-				if err == nil && job.GetRunAttempt() > 0 {
-					attempts[id][checkID] = uint64(job.GetRunAttempt())
-				}
-			}
-			page = res.NextPage
+			workflows[id] = workflow
 		}
+		// The first attempt has no retained jobs. Retry-enabled reads still
+		// need every observed workflow's jobs for the dispatch journal.
+		if !retry && (!active || !candidate.matches(check, workflows[id], sha) || workflows[id].GetRunAttempt() == 1) {
+			continue
+		}
+		if _, seen := jobs[id]; seen {
+			continue
+		}
+		var err error
+		jobs[id], err = d.workflowJobsByCheck(ctx, owner, name, id)
+		if err == nil || !retry && actionsReadUnavailable(err) {
+			continue
+		}
+		if !isUnsupportedRerunError(err) {
+			return safeError(err)
+		}
+		// No partial job enrichment when Actions permission is missing.
+		for i := range checks {
+			if checks[i].Source == "app:15368" {
+				checks[i].RetryPermissionDenied = true
+				checks[i].RetryUnsupported = "Actions permission not granted; failed-check reruns unavailable"
+			}
+		}
+		return nil
 	}
-	for i := range checks {
-		if attempt := attempts[checks[i].WorkflowRunID][checks[i].ID]; attempt > 0 {
-			checks[i].Attempt = attempt
+	for i, check := range checks {
+		id := check.WorkflowRunID
+		job := jobs[id][check.ID]
+		candidate, active := running[i]
+		workflow := workflows[id]
+		if active && candidate.matches(check, workflow, sha) {
+			if job != nil && !d.matchesQueueJob(job, workflow, owner+"/"+name, check.ID, candidate.state) {
+				continue
+			}
+			if job == nil && workflow.GetRunAttempt() == 1 || job.GetRunAttempt() == int64(workflow.GetRunAttempt()) {
+				checks[i].State = candidate.state
+			}
+		}
+		if job != nil && (retry || active && checks[i].State != forge.Pending) {
+			checks[i].Attempt = uint64(job.GetRunAttempt())
 			checks[i].AttemptInferred = false
 		}
 	}
-	return checks, nil
+	return nil
+}
+
+func (d *Driver) matchesQueueJob(job *gh.WorkflowJob, workflow *gh.WorkflowRun, repo string, checkID uint64, state forge.CheckState) bool {
+	u, err := url.Parse(job.GetCheckRunURL())
+	return err == nil && (strings.EqualFold(u.Host, d.app.api.Host) || strings.EqualFold(u.Host, d.app.git.Host)) &&
+		strings.HasSuffix(u.Path, fmt.Sprintf("/repos/%s/check-runs/%d", repo, checkID)) &&
+		(job.RunID == nil || job.GetRunID() == workflow.GetID()) &&
+		(job.HeadSHA == nil || job.GetHeadSHA() == workflow.GetHeadSHA()) &&
+		(job.HeadBranch == nil || job.GetHeadBranch() == workflow.GetHeadBranch()) &&
+		(job.Status == nil || job.GetStatus() == "completed") &&
+		(job.Conclusion == nil || checkState("completed", job.GetConclusion()) == state)
+}
+
+func actionsReadUnavailable(err error) bool {
+	var response *gh.ErrorResponse
+	return errors.As(err, &response) && response.Response != nil && (response.Response.StatusCode == 403 || response.Response.StatusCode == 404)
+}
+
+func (d *Driver) workflowJobsByCheck(ctx context.Context, owner, name string, id uint64) (map[uint64]*gh.WorkflowJob, error) {
+	byCheck := make(map[uint64]*gh.WorkflowJob)
+	for page := 1; page != 0; {
+		jobs, res, err := d.client.Actions.ListWorkflowJobs(ctx, owner, name, int64(id), &gh.ListWorkflowJobsOptions{Filter: "all", ListOptions: gh.ListOptions{Page: page, PerPage: 100}})
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs.Jobs {
+			u, err := url.Parse(job.GetCheckRunURL())
+			if err != nil {
+				continue
+			}
+			parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+			if len(parts) < 2 || parts[len(parts)-2] != "check-runs" {
+				continue
+			}
+			checkID, err := strconv.ParseUint(parts[len(parts)-1], 10, 64)
+			if err == nil && job.GetRunAttempt() > 0 {
+				byCheck[checkID] = job
+			}
+		}
+		page = res.NextPage
+	}
+	return byCheck, nil
 }
 
 func actionsCheckURL(run *gh.CheckRun, base *url.URL, owner, name string, workflowID uint64) string {

@@ -394,7 +394,7 @@ func apply(s State, e Event) State {
 				}
 				s.reportHead(pr.PR, pr.HeadSHA, "merged", "", detail)
 				if s.Active.Method == Squash || s.Active.Method == Rebase {
-					s.addEffect(MarkLanded{PR: pr.PR, HeadSHA: pr.HeadSHA, LandedSHA: e.NewBaseSHA})
+					s.addEffect(MarkLanded{BatchID: e.BatchID, PR: pr.PR, HeadSHA: pr.HeadSHA, LandedSHA: e.NewBaseSHA})
 				}
 				if s.Active.cleanupRequested {
 					s.addEffect(DeleteHeadBranch{PR: pr.PR, HeadSHA: pr.HeadSHA, LandedSHA: e.NewBaseSHA})
