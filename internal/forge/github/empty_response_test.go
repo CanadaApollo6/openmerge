@@ -1,12 +1,14 @@
 package github
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	gh "github.com/google/go-github/v93/github"
@@ -93,6 +95,26 @@ func TestTransportDoesNotCacheEmptyResponse(t *testing.T) {
 			t.Fatalf("body %q: error=%v", want, err)
 		}
 	}
+}
+
+// A streaming decoder stops at the end of the document, so it must not see the
+// bytes that arrived before a read failed.
+func TestTransportFailsTruncatedCacheableResponse(t *testing.T) {
+	tr := cacheTransport(t, 4, 4096, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		header := make(http.Header)
+		header.Set("ETag", `"same"`)
+		body := io.MultiReader(strings.NewReader("{}"), iotest.ErrReader(io.ErrUnexpectedEOF))
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(body), Request: r}, nil
+	}))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.test/items", nil)
+	must(t, err)
+	res, err := tr.RoundTrip(req)
+	must(t, err)
+	var document struct{}
+	if err := json.NewDecoder(res.Body).Decode(&document); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("error=%v", err)
+	}
+	must(t, res.Body.Close())
 }
 
 func TestTransportHonorsQuotaOnEmptyResponse(t *testing.T) {

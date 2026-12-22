@@ -138,7 +138,7 @@ func (t *transport) conditionalGET(req *http.Request, token string, revalidated 
 	if err != nil {
 		_ = res.Body.Close()
 		// Fail the body, not the request, so that its quota headers still count.
-		res.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), failedRead{err}))
+		res.Body = io.NopCloser(failedRead{err})
 		return res, nil
 	}
 	if len(body) > t.cache.maxBytes {
