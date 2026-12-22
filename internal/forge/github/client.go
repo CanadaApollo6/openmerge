@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CanadaApollo6/openmerge/internal/forge"
 
@@ -45,6 +46,8 @@ type requestNotSentError struct{ error }
 
 func (e *requestNotSentError) Unwrap() error { return e.error }
 
+var errEmptyResponse = errors.New("github returned an empty response")
+
 func safeError(err error) error {
 	if err == nil {
 		return nil
@@ -53,7 +56,7 @@ func safeError(err error) error {
 	if errors.As(err, &notSent) {
 		return notSent
 	}
-	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, errEmptyResponse} {
 		if errors.Is(err, cause) {
 			return cause
 		}
@@ -100,13 +103,20 @@ func preSendError(req *http.Request, err error) error {
 	return err
 }
 
-// Normalize contract-violating transports before cache or rate-limit body reads.
+// Normalize contract-violating transports before cache or rate-limit body reads,
+// and fail empty reads here so that the cache never stores one.
 func (t *transport) roundTrip(req *http.Request) (*http.Response, error) {
 	res, err := t.base.RoundTrip(req)
-	if err == nil && res.Body == nil {
+	if err != nil {
+		return res, err
+	}
+	if res.Body == nil {
 		res.Body = http.NoBody
 	}
-	return res, err
+	if req.Method == http.MethodGet && res.StatusCode == http.StatusOK {
+		res.Body = &nonEmptyBody{ReadCloser: res.Body}
+	}
+	return res, nil
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -237,6 +247,29 @@ func (b *progressBody) Close() error {
 	b.finished.Do(func() {})
 	return b.ReadCloser.Close()
 }
+
+// nonEmptyBody turns EOF into errEmptyResponse when no JSON document arrived.
+// Every GET here expects JSON, and go-github decodes a blank body as a nil result
+// with no error, which reads as "no reviews" or panics.
+type nonEmptyBody struct {
+	io.ReadCloser
+	seen bool
+}
+
+func (b *nonEmptyBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	// Printable ASCII starts every JSON document. go-github also calls Unicode
+	// spaces blank, and a read can split one.
+	b.seen = b.seen || bytes.ContainsFunc(p[:n], func(r rune) bool { return r > ' ' && r < utf8.RuneSelf })
+	if err == io.EOF && !b.seen {
+		err = errEmptyResponse
+	}
+	return n, err
+}
+
+type failedRead struct{ error }
+
+func (r failedRead) Read([]byte) (int, error) { return 0, r.error }
 
 type prefixBody struct {
 	io.Reader
