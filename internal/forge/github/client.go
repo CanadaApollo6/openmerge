@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CanadaApollo6/openmerge/internal/forge"
 
@@ -247,9 +248,9 @@ func (b *progressBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// nonEmptyBody turns EOF into errEmptyResponse when only whitespace arrived.
-// Every GET here expects JSON, and go-github decodes a missing document as a nil
-// result with no error, which reads as "no reviews" or panics.
+// nonEmptyBody turns EOF into errEmptyResponse when no JSON document arrived.
+// Every GET here expects JSON, and go-github decodes a blank body as a nil result
+// with no error, which reads as "no reviews" or panics.
 type nonEmptyBody struct {
 	io.ReadCloser
 	seen bool
@@ -257,12 +258,18 @@ type nonEmptyBody struct {
 
 func (b *nonEmptyBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	b.seen = b.seen || len(bytes.TrimSpace(p[:n])) > 0
+	// Printable ASCII starts every JSON document. go-github also calls Unicode
+	// spaces blank, and a read can split one.
+	b.seen = b.seen || bytes.ContainsFunc(p[:n], func(r rune) bool { return r > ' ' && r < utf8.RuneSelf })
 	if err == io.EOF && !b.seen {
 		err = errEmptyResponse
 	}
 	return n, err
 }
+
+type failedRead struct{ error }
+
+func (r failedRead) Read([]byte) (int, error) { return 0, r.error }
 
 type prefixBody struct {
 	io.Reader

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	gh "github.com/google/go-github/v93/github"
 )
@@ -67,7 +69,8 @@ func TestDriverRejectsEmptyResponse(t *testing.T) {
 // A dropped body must not outlive its own request: caching it would let every
 // later 304 replay the empty representation.
 func TestTransportDoesNotCacheEmptyResponse(t *testing.T) {
-	bodies := []string{"", " \n", `{"ok":true}`}
+	// The split U+00A0 is whitespace to go-github, but not when read bytewise.
+	bodies := []string{"", " \n", strings.Repeat(" ", 511) + "\u00a0", `{"ok":true}`}
 	requests := 0
 	tr := cacheTransport(t, 4, 4096, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("If-None-Match") != "" {
@@ -83,13 +86,33 @@ func TestTransportDoesNotCacheEmptyResponse(t *testing.T) {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.test/items", nil)
 		must(t, err)
 		res, err := tr.RoundTrip(req)
-		if strings.TrimSpace(want) == "" {
-			if !errors.Is(err, errEmptyResponse) {
-				t.Fatalf("body %q: error=%v", want, err)
-			}
-			continue
-		}
 		must(t, err)
+		_, err = io.ReadAll(res.Body)
 		must(t, res.Body.Close())
+		if empty := strings.TrimSpace(want) == ""; empty != errors.Is(err, errEmptyResponse) {
+			t.Fatalf("body %q: error=%v", want, err)
+		}
+	}
+}
+
+func TestTransportHonorsQuotaOnEmptyResponse(t *testing.T) {
+	requests := 0
+	tr := cacheTransport(t, 4, 4096, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		header := make(http.Header)
+		header.Set("ETag", `"same"`)
+		header.Set("X-RateLimit-Remaining", "0")
+		header.Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody, Request: r}, nil
+	}))
+	for range 2 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.test/items", nil)
+		must(t, err)
+		if res, err := tr.RoundTrip(req); err == nil {
+			must(t, res.Body.Close())
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("sent %d requests with no quota left", requests)
 	}
 }

@@ -25,13 +25,6 @@ func TestTransportNilBody(t *testing.T) {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.test/items", nil)
 				must(t, err)
 				res, err := tr.RoundTrip(req)
-				if cached && code == http.StatusOK {
-					// The cache reads the body, so the request itself fails.
-					if !errors.Is(err, errEmptyResponse) || res != nil {
-						t.Fatalf("empty 200: response=%v error=%v", res, err)
-					}
-					return
-				}
 				if cached && code == http.StatusNotModified {
 					if err == nil || res != nil {
 						t.Fatalf("uncached 304: response=%v error=%v", res, err)
@@ -67,10 +60,12 @@ func TestTransportNilBody(t *testing.T) {
 }
 
 func TestTransportNilBodyRevalidatesCachedResponse(t *testing.T) {
+	revalidated := 0
 	tr := cacheTransport(t, 4, 4096, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		header := make(http.Header)
 		header.Set("ETag", `"list"`)
 		if r.Header.Get("If-None-Match") == `"list"` {
+			revalidated++
 			// Deliberately violate RoundTripper's non-nil Body contract.
 			return &http.Response{StatusCode: http.StatusNotModified, Header: header, Request: r}, nil
 		}
@@ -87,5 +82,8 @@ func TestTransportNilBodyRevalidatesCachedResponse(t *testing.T) {
 		if res.StatusCode != http.StatusOK || string(body) != "[]" {
 			t.Fatalf("status=%d body=%q", res.StatusCode, body)
 		}
+	}
+	if revalidated != 1 {
+		t.Fatalf("revalidated %d times", revalidated)
 	}
 }
