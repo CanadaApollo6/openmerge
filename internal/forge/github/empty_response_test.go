@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -56,7 +57,7 @@ func TestDriverRejectsEmptyResponse(t *testing.T) {
 			if !hit {
 				t.Fatal("no request reached the empty response")
 			}
-			if err == nil || !strings.Contains(err.Error(), "github returned an empty response") {
+			if !errors.Is(err, errEmptyResponse) {
 				t.Fatalf("error=%v", err)
 			}
 		})
@@ -83,8 +84,8 @@ func TestTransportDoesNotCacheEmptyResponse(t *testing.T) {
 		must(t, err)
 		res, err := tr.RoundTrip(req)
 		if strings.TrimSpace(want) == "" {
-			if err == nil {
-				t.Fatalf("body %q was accepted", want)
+			if !errors.Is(err, errEmptyResponse) {
+				t.Fatalf("body %q: error=%v", want, err)
 			}
 			continue
 		}
