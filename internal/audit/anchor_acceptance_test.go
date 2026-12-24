@@ -17,7 +17,19 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// trackScripts opens every script this package's tests run. Go's test cache tracks files
+// the test opens, not ones its children open, so without this an edited script would
+// leave a stale cached pass.
+func trackScripts(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"test_verify_audit_anchor.py", "verify-audit-anchor.py", "adr0008_scratch_db.py", "audit-anchor-daily.sh"} {
+		_, err := os.ReadFile(filepath.Join("../../scripts", name))
+		must(t, err)
+	}
+}
+
 func TestOfflineAnchorContract(t *testing.T) {
+	trackScripts(t)
 	out, err := exec.Command("python3", "../../scripts/test_verify_audit_anchor.py").CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -258,6 +270,7 @@ func TestAnchorRequiredCheckTamper(t *testing.T) {
 
 func anchorScratchGuard(t *testing.T) {
 	t.Helper()
+	trackScripts(t)
 	raw := os.Getenv("OPENMERGE_TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("shared test Postgres not configured")

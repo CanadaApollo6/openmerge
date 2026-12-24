@@ -16,9 +16,13 @@ func TestDailyAnchorScript(t *testing.T) {
 		t.Skip("set OPENMERGE_AUDIT_TEST_BIN to a revision-stamped CLI")
 	}
 	anchorScratchGuard(t)
+	// Only the script runs the CLI. Look it up here too, so that Go's test cache sees a
+	// rebuild. That works for a CLI inside this repo, such as bin/openmerge.
+	_, err := exec.LookPath(binary)
+	must(t, err)
 	f := database(t)
 	f.queue(t, 1, "")
-	_, err := f.admin.Exec(t.Context(), "UPDATE queues SET installation='7'")
+	_, err = f.admin.Exec(t.Context(), "UPDATE queues SET installation='7'")
 	must(t, err)
 	_, err = f.admin.Exec(t.Context(), `INSERT INTO events(queue_id,type,payload,recorded_at) VALUES(1,'base_moved',$1,$2)`, `{"type":"base_moved","data":{"sha":"`+strings.Repeat("a", 40)+`"}}`, time.Now().UTC().Truncate(24*time.Hour).Add(-time.Hour))
 	must(t, err)
