@@ -9,6 +9,10 @@ import (
 )
 
 func TestDevDBOnlyUsesOwnedRunningContainers(t *testing.T) {
+	// Go's test cache tracks files this process opens, not ones its children open.
+	if _, err := os.ReadFile("dev-db.sh"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, state, owner, running string
 		allowed                     bool

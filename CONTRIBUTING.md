@@ -23,7 +23,7 @@ make build   # produces bin/openmerge
 
 | Target | What it does |
 |---|---|
-| `make test` | Runs the Go suite with `-race -short` (long simulator workloads are skipped) |
+| `make test` | Runs the Go suite with `-race -short` (long simulator workloads are skipped). Packages that haven't changed reuse their last pass, except in CI. `make test TEST_COUNT=-count=1` reruns everything; use it after changing your local Postgres, git or other tools |
 | `make test-sim-exits` | Runs the full simulator suite without race instrumentation; the full adaptive exit needs its separate opt-in target |
 | `make test-sim-adaptive-full` | Runs the full paired adaptive/fixed-size exit (not required for landing) |
 | `make lint` | Runs golangci-lint |

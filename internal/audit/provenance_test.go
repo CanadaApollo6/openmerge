@@ -77,6 +77,7 @@ func TestProvenanceV2IndependentVectors(t *testing.T) {
 
 func verifyAnchor(t *testing.T, original, replay, hash string, want int) {
 	t.Helper()
+	trackScripts(t)
 	dir := t.TempDir()
 	receipt, stdout := filepath.Join(dir, "receipt"), filepath.Join(dir, "stdout")
 	must(t, os.WriteFile(receipt, []byte(hash+"\n"), 0600))
